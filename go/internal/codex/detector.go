@@ -183,7 +183,7 @@ func (d Detector) Detect(ctx context.Context, version string, previous *detectio
 		default:
 			if err := d.GuardProof.Run(ctx, d.program(), model.Default); err != nil {
 				if d.Warn != nil {
-					d.Warn("Codex " + version + " did not prove its guard: " + err.Error())
+					d.Warn("Codex " + version + " did not prove its guard: " + proofCause(err))
 				}
 			} else if installed, ok := d.Version(ctx); ok && installed == version {
 				found.GuardProof = d.GuardProof.Version

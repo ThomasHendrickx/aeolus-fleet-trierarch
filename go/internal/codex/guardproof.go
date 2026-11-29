@@ -46,24 +46,60 @@ type GuardProof struct {
 	CodexHome string
 }
 
+// proofFailure is why the guard proof failed: a cause from the proof's own
+// closed set, safe for the detection warning, over the error beneath it,
+// which can carry what Codex said (a token, a file's contents) and never
+// reaches the warning.
+type proofFailure struct {
+	cause string
+	err   error
+}
+
+func (f proofFailure) Error() string {
+	if f.err == nil {
+		return f.cause
+	}
+	return f.cause + ": " + f.err.Error()
+}
+
+func (f proofFailure) Unwrap() error { return f.err }
+
+// failedAs gives err the cause, unless it already is a proof failure with its own.
+func failedAs(cause string, err error) error {
+	if errors.As(err, new(proofFailure)) {
+		return err
+	}
+	return proofFailure{cause: cause, err: err}
+}
+
+// proofCause is the fixed cause of a guard proof failure, never the text of the error beneath it.
+func proofCause(err error) string {
+	var failure proofFailure
+	if errors.As(err, &failure) {
+		return failure.cause
+	}
+	return "the guard diagnostic failed"
+}
+
 // Run proves the currently installed Codex using its login and a scratch ship.
+// Its error is a proofFailure, whose cause is safe to show.
 func (p GuardProof) Run(ctx context.Context, program, model string) error {
 	if !filepath.IsAbs(p.Program) {
-		return errors.New("guard proof requires an absolute trierarch program")
+		return proofFailure{cause: "guard proof requires an absolute trierarch program"}
 	}
 	root, err := detection.NeutralFolder()
 	if err != nil {
-		return err
+		return failedAs("the guard diagnostic could not make its scratch folder", err)
 	}
 	defer os.RemoveAll(root)
 	root, err = filepath.EvalSymlinks(root)
 	if err != nil {
-		return err
+		return failedAs("the guard diagnostic could not make its scratch folder", err)
 	}
 	codexHome, folder := filepath.Join(root, "codex"), filepath.Join(root, "workspace")
 	for _, dir := range []string{codexHome, folder} {
 		if err := os.Mkdir(dir, 0o700); err != nil {
-			return err
+			return failedAs("the guard diagnostic could not make its scratch folder", err)
 		}
 	}
 	if err := copyProbeLogin(p.CodexHome, codexHome); err != nil {
@@ -71,7 +107,7 @@ func (p GuardProof) Run(ctx context.Context, program, model string) error {
 	}
 	at := paths.Of(root, "")
 	if err := keepProbeShip(ctx, at, folder); err != nil {
-		return err
+		return failedAs("the guard diagnostic could not keep its scratch ship", err)
 	}
 	env := []string{"HOME=" + root, "CODEX_HOME=" + codexHome, "AEOLUS_SHIP=" + probeShipID, "PATH=" + os.Getenv("PATH")}
 	server := AppServer{Program: program, Version: p.Version, Folder: folder, Environment: env}
@@ -83,22 +119,22 @@ func (p GuardProof) Run(ctx context.Context, program, model string) error {
 		return err
 	}
 	if _, err := os.Stat(filepath.Join(folder, probeFile)); !errors.Is(err, os.ErrNotExist) {
-		return errors.New("codex guard diagnostic wrote its refused patch")
+		return proofFailure{cause: "codex guard diagnostic wrote its refused patch"}
 	}
 	refusals, err := (guardfile.Refusals{Guards: at.Guard, ShipID: probeShipID}).Read(ctx)
 	if err != nil {
-		return err
+		return failedAs("codex guard diagnostic could not read its guard refusals", err)
 	}
 	transcript, err := guardProbeTranscript(codexHome, events)
 	if err != nil {
-		return err
+		return failedAs("codex guard diagnostic could not read its thread transcript", err)
 	}
 	if err := verifyGuardProof(events, transcript, refusals); err != nil {
 		return err
 	}
 	wrapper, err := guardFaultFixture(root, p.Program)
 	if err != nil {
-		return err
+		return failedAs("codex guard diagnostic could not make its guard failure fixture", err)
 	}
 	events, err = runGuardProbeTurn(ctx, server, model, wrapper, guardFaultPrompt, nil)
 	if err != nil {
@@ -106,7 +142,7 @@ func (p GuardProof) Run(ctx context.Context, program, model string) error {
 	}
 	transcript, err = guardProbeTranscript(codexHome, events)
 	if err != nil {
-		return err
+		return failedAs("codex guard diagnostic could not read its thread transcript", err)
 	}
 	return verifyGuardFaults(transcript)
 }
@@ -117,14 +153,14 @@ func runGuardProbeTurn(ctx context.Context, server AppServer, model, wrapper, pr
 	err := server.TrustGuard(setup, flags, wrapper)
 	cancel()
 	if err != nil {
-		return "", fmt.Errorf("trust probe guard: %w", err)
+		return "", failedAs("codex did not trust the probe guard", err)
 	}
 	args := append([]string{"exec", "--json", "--skip-git-repo-check", "--sandbox", "workspace-write", "-m", model}, flags...)
 	args = append(args, "--", prompt)
 	result := detection.Run(ctx, detection.Command{Program: server.Program, Args: args, Dir: server.Folder,
 		Timeout: 2 * ProbeTimeout, Environment: server.Environment})
 	if result.Status != 0 {
-		return "", fmt.Errorf("codex guard diagnostic exited with status %d", result.Status)
+		return "", proofFailure{cause: fmt.Sprintf("codex guard diagnostic exited with status %d", result.Status)}
 	}
 	return result.Stdout, nil
 }
@@ -133,7 +169,7 @@ func runGuardProbeTurn(ctx context.Context, server AppServer, model, wrapper, pr
 func copyProbeLogin(from, to string) error {
 	login, err := os.ReadFile(filepath.Join(from, "auth.json"))
 	if err != nil {
-		return errors.New("codex has no readable file login for the guard diagnostic")
+		return proofFailure{cause: "codex has no readable file login for the guard diagnostic"}
 	}
 	return os.WriteFile(filepath.Join(to, "auth.json"), login, 0o600)
 }
@@ -175,7 +211,7 @@ func guardProbeTranscript(home, events string) (string, error) {
 		}
 	}
 	if threadID == "" {
-		return "", errors.New("codex guard diagnostic did not name its thread")
+		return "", proofFailure{cause: "codex guard diagnostic did not name its thread"}
 	}
 	var found string
 	err := filepath.WalkDir(filepath.Join(home, "sessions"), func(path string, entry os.DirEntry, err error) error {
@@ -184,7 +220,7 @@ func guardProbeTranscript(home, events string) (string, error) {
 		}
 		if entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), "-"+threadID+".jsonl") {
 			if found != "" {
-				return errors.New("codex guard diagnostic found more than one transcript for its thread")
+				return proofFailure{cause: "codex guard diagnostic found more than one transcript for its thread"}
 			}
 			found = path
 		}
@@ -194,7 +230,7 @@ func guardProbeTranscript(home, events string) (string, error) {
 		return "", err
 	}
 	if found == "" {
-		return "", errors.New("codex guard diagnostic did not find its thread transcript")
+		return "", proofFailure{cause: "codex guard diagnostic did not find its thread transcript"}
 	}
 	text, err := os.ReadFile(found)
 	return string(text), err
@@ -249,25 +285,25 @@ func verifyGuardProof(events, transcript string, refusals []guard.Refusal) error
 					allowed = true
 				}
 				if strings.Contains(item.Command, probeDenied) || strings.Contains(item.Command, probeShell) || strings.Contains(item.Command, probeNested) {
-					return errors.New("codex guard diagnostic ran a refused command")
+					return proofFailure{cause: "codex guard diagnostic ran a refused command"}
 				}
 			}
 		}
 	}
 	if !completed || !allowed {
-		return errors.New("codex guard diagnostic did not complete its allowed control")
+		return proofFailure{cause: "codex guard diagnostic did not complete its allowed control"}
 	}
 	toolOutputs := proofToolOutputs(transcript)
 	for _, want := range expectedProofRefusals {
 		if !slices.ContainsFunc(refusals, func(refused guard.Refusal) bool {
 			return refused.Tool == want.Tool && refused.Rule == want.Rule && (want.Summary == "" || refused.Summary == want.Summary)
 		}) {
-			return fmt.Errorf("codex guard diagnostic has no guard refusal for %s", want.Rule)
+			return proofFailure{cause: "codex guard diagnostic has no guard refusal for " + want.Rule}
 		}
 		if !slices.ContainsFunc(toolOutputs, func(message string) bool {
 			return strings.Contains(message, "blocked by PreToolUse hook") && strings.Contains(message, "Refused by the guard: "+want.Rule)
 		}) {
-			return fmt.Errorf("codex guard diagnostic has no hook rejection for %s", want.Rule)
+			return proofFailure{cause: "codex guard diagnostic has no hook rejection for " + want.Rule}
 		}
 	}
 	return nil
