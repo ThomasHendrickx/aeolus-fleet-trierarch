@@ -47,7 +47,7 @@ func TestCodexIsRedetectedAndItsOldGuardProofDropsAfterAVersionChange(t *testing
 				!slices.Equal(got.Options[detection.ModelOption].Names(), []string{"current-model"}) {
 				t.Fatalf("detection at the new version saved %+v, want the current model without the old proof", got)
 			}
-			if want := []string{"Codex 0.161.0 did not prove its guard"}; !slices.Equal(warnings, want) {
+			if want := []string{"Codex 0.161.0 did not prove its guard: codex has no readable file login for the guard diagnostic"}; !slices.Equal(warnings, want) {
 				t.Fatalf("detection warnings = %q, want %q", warnings, want)
 			}
 		})
