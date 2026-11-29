@@ -79,7 +79,7 @@ func TestReportsOfferOnlyReachableMCPServersToEveryHarnessAndCheckAgain(t *testi
 			current.Servers[1].URL = reachable.URL
 			current.Servers[1].Name = "restored"
 		}
-		got := mcpServersOffered(context.Background(), current, harnesses, nil)
+		got, _ := mcpServersOffered(context.Background(), current, harnesses, nil)
 		expected := []string{"reachable"}
 		if want == "restored" {
 			expected = append(expected, "restored")

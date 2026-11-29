@@ -143,7 +143,7 @@ func status(at paths.Paths, machine Machine, look style.Style) (answer, error) {
 		report.LastPassAt = *standing.LastPassAt
 	}
 	if current, ok := mcpconfiguration.ReadFile(at.McpConfiguration); ok {
-		_, report.McpNotReachable = (mcpservers.Checker{}).Check(context.Background(), current.Servers)
+		_, report.McpNotReachable, _ = (mcpservers.Checker{}).Check(context.Background(), current.Servers)
 	}
 	if manager.IsRestarting && machine.ServiceLog != nil {
 		lines, err := machine.ServiceLog(at).Tail(1)
