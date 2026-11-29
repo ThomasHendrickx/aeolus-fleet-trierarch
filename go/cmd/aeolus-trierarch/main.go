@@ -680,7 +680,7 @@ func newPass(at paths.Paths, kept crew.File, configuration config.Configuration,
 	}
 
 	// The MCP servers each harness offers, read afresh: the configuration changes while the trierarch runs. A server whose credential is not held is offered by none.
-	offeredServers := func() map[string][]string {
+	offeredServers := func() (map[string][]string, map[string]bool) {
 		current, _ := applied.Current()
 		return mcpServersOffered(context.Background(), current, offeredHarnesses, configuration.Runtime)
 	}
@@ -804,7 +804,10 @@ func newPass(at paths.Paths, kept crew.File, configuration config.Configuration,
 		offered, _ := offers.current()
 		return offered.Harnesses
 	}
-	pass.McpServers = offeredServers
+	pass.McpServers = func() map[string][]string {
+		servers, _ := offeredServers()
+		return servers
+	}
 	pass.Trusted = func() map[string]reconciler.Trust {
 		offered, _ := offers.current()
 		trusted := map[string]reconciler.Trust{}
@@ -842,7 +845,8 @@ func newPass(at paths.Paths, kept crew.File, configuration config.Configuration,
 			if harness, ok := harnesses["codex"].(codex.Harness); ok && harness.IsGuarded() {
 				guarded = append(guarded, "codex")
 			}
-			return selfreport.Input{Configuration: offered, Detected: detected, Harnesses: offeredHarnesses, GuardedHarnesses: guarded, Trusted: trust.Of(offered, trustReaders), McpServers: offeredServers(), SealingKey: sealingKey.Public(), Logins: logins, Version: cli.Version, OS: runtime.GOOS, Arch: runtime.GOARCH, Now: time.Now(), PastaAppArmorMissing: pastaMissing}
+			servers, notSignedIn := offeredServers()
+			return selfreport.Input{Configuration: offered, Detected: detected, Harnesses: offeredHarnesses, GuardedHarnesses: guarded, Trusted: trust.Of(offered, trustReaders), McpServers: servers, McpServersNotSignedIn: notSignedIn, SealingKey: sealingKey.Public(), Logins: logins, Version: cli.Version, OS: runtime.GOOS, Arch: runtime.GOARCH, Now: time.Now(), PastaAppArmorMissing: pastaMissing}
 		},
 	}
 	updaters := plugins{home: home, env: env}

@@ -64,6 +64,8 @@ type Input struct {
 	Trusted map[string]trust.Places
 	// McpServers are, by harness, the names of the MCP servers it offers; a harness missing offers none.
 	McpServers map[string][]string
+	// McpServersNotSignedIn has the names known to require sign-in, across harnesses.
+	McpServersNotSignedIn map[string]bool
 	// SealingKey is the trierarch's public key, base64, the trierarch plugin seals each secret to; empty without one.
 	SealingKey string
 	State      reconciler.State
@@ -282,6 +284,13 @@ func harnessesOf(in Input) []map[string]any {
 		harness := map[string]any{"harness": name, "options": optionsSchemaOf(settings), "flags": flags, "riskyFlags": risky, "login": loginOf(in, name)}
 		if servers := in.McpServers[name]; len(servers) > 0 {
 			harness["mcpServers"] = servers
+			notSignedIn := []string{}
+			for _, server := range servers {
+				if in.McpServersNotSignedIn[server] {
+					notSignedIn = append(notSignedIn, server)
+				}
+			}
+			harness["mcpServersNotSignedIn"] = notSignedIn
 		}
 		if found, ok := in.Detected[name]; ok && found.Version != "" {
 			harness["version"] = found.Version
