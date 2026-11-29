@@ -44,7 +44,7 @@ afterEach(async ({ task }) => {
   await fleet.close();
 });
 
-const reportSchema = z.object({ sealingKey: z.object({ publicKey: z.string() }), harnesses: z.array(z.object({ harness: z.string(), mcpServers: z.array(z.string()).optional() })) });
+const reportSchema = z.object({ sealingKey: z.object({ publicKey: z.string() }), harnesses: z.array(z.object({ harness: z.string(), mcpServers: z.array(z.string()).optional(), mcpServersNotSignedIn: z.array(z.string()).optional() })) });
 
 /** The key the trierarch reports, which a configuration is sealed to. */
 async function reportedKey(): Promise<string> {
@@ -69,7 +69,8 @@ function aConfiguration(at: { version: number; publicKey: string; fleetId?: stri
 }
 
 describe("the fleet's MCP configuration", () => {
-  const graph = createServer((_request, response) => { response.writeHead(401).end(); });
+  let graphStatus = 401;
+  const graph = createServer((_request, response) => { response.writeHead(graphStatus).end(); });
 
   beforeAll(async () => {
     await new Promise<void>((resolve) => graph.listen(0, '127.0.0.1', resolve));
@@ -93,6 +94,22 @@ describe("the fleet's MCP configuration", () => {
 
     await expect.poll(() => sentToPlugin(APPLIED_TYPE), { timeout: ANSWERED_WITHIN_MS }).toContainEqual({ fleetId: fleet.argo.fleetId, pluginShipId: plugin, version: 1, publicKey });
     await expect.poll(offeredByClaudeCode, { timeout: ANSWERED_WITHIN_MS }).toEqual(['company-graph']);
+  });
+
+  it('reports offered MCP servers that require sign-in and clears them once they accept requests', async () => {
+    const publicKey = await reportedKey();
+    const offer = async () => reportSchema.parse((await fleet.reportOfTrierarch())?.details).harnesses.find(({ harness }) => harness === 'claude-code');
+
+    try {
+      await fleet.sendToTrierarchAs(plugin, aConfiguration({ version: 1, publicKey }));
+      await expect.poll(offeredByClaudeCode, { timeout: ANSWERED_WITHIN_MS }).toEqual(['company-graph']);
+      expect(await offer()).toMatchObject({ mcpServers: ['company-graph'], mcpServersNotSignedIn: ['company-graph'] });
+
+      graphStatus = 200;
+      await expect.poll(offer, { timeout: ANSWERED_WITHIN_MS }).toMatchObject({ mcpServers: ['company-graph'], mcpServersNotSignedIn: [] });
+    } finally {
+      graphStatus = 401;
+    }
   });
 
   it('offers no server once an empty configuration of a later version is applied', async () => {
