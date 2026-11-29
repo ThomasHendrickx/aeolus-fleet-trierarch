@@ -60,7 +60,7 @@ func TestCodexDetectionKeepsGuardProofOnlyForTheInstalledVersion(t *testing.T) {
 			}
 			var wantWarnings []string
 			if example.wantsWarning {
-				wantWarnings = []string{"Codex 0.160.1 did not prove its guard"}
+				wantWarnings = []string{"Codex 0.160.1 did not prove its guard: codex has no readable file login for the guard diagnostic"}
 			}
 			if !slices.Equal(warnings, wantWarnings) {
 				t.Fatalf("detection warnings = %q, want %q", warnings, wantWarnings)
