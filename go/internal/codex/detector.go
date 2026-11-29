@@ -180,13 +180,13 @@ func (d Detector) Detect(ctx context.Context, version string, previous *detectio
 		switch {
 		case before != nil && guardProven(*before, version, d.GuardProof.Version):
 			found.GuardProof = before.GuardProof
-		case d.GuardProof.Run(ctx, d.program(), model.Default) == nil:
-			if installed, ok := d.Version(ctx); ok && installed == version {
-				found.GuardProof = d.GuardProof.Version
-			}
 		default:
-			if d.Warn != nil {
-				d.Warn("Codex " + version + " did not prove its guard")
+			if err := d.GuardProof.Run(ctx, d.program(), model.Default); err != nil {
+				if d.Warn != nil {
+					d.Warn("Codex " + version + " did not prove its guard: " + err.Error())
+				}
+			} else if installed, ok := d.Version(ctx); ok && installed == version {
+				found.GuardProof = d.GuardProof.Version
 			}
 		}
 	}
