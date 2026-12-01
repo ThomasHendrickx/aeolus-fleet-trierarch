@@ -256,6 +256,8 @@ case "$command" in
     # Keep the recipient and expose the uuid before sending: a lost response
     # must still let the permission tool withdraw what may have reached it.
     keep_asked "$id" "$selector"
+    # An approval request's answer waits for the trierarch to count it.
+    [ -z "$approval" ] || aeolus_approval_question_keep "$id"
     echo "aeolus: question ${id}"
     input="${question%\}},\"selector\":${selector},\"idempotencyKey\":\"question-${id}\"${model:+,\"model\":\"$(json "$model")\"}}"
     output="$(printf '%s' "$input" | "$(dirname "$0")/aeolus-fleet.sh" ask -)"
@@ -272,6 +274,7 @@ case "$command" in
     read_model "$@"
     read_asked "$questionId"
     send_to "$asked" "$WITHDRAWAL_CONTENT_TYPE" "{\"questionId\":\"${questionId}\"}" "question-withdrawal-${questionId}"
+    aeolus_approval_question_forget "$questionId"
     echo "aeolus: withdrew question ${questionId} (message ${sent})"
     ;;
   replace)

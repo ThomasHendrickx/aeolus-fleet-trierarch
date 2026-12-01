@@ -356,6 +356,46 @@ aeolus_questions_file() {
   printf '%s/%s.questions' "$dir" "$(aeolus_key "$folder")"
 }
 
+# The approval questions the trierarch asked for the folder's ship and has not
+# withdrawn, one uuid per line (approval path 4.3): an answer to one waits in
+# the store for the trierarch to count it, never handed over before.
+aeolus_approval_questions_file() {
+  local folder dir
+  folder="$(aeolus_folder)" || return 1
+  dir="$(aeolus_ships_dir)" || return 1
+  printf '%s/%s.approval-questions' "$dir" "$(aeolus_key "$folder")"
+}
+
+# Keeps or forgets an approval question <questionId>. Never fails its caller.
+aeolus_approval_question_keep() {
+  local file
+  file="$(aeolus_approval_questions_file)" || return 0
+  grep -qx "$1" "$file" 2>/dev/null || printf '%s\n' "$1" >> "$file" 2>/dev/null || true
+}
+aeolus_approval_question_forget() {
+  local file
+  file="$(aeolus_approval_questions_file)" || return 0
+  [ -f "$file" ] || return 0
+  grep -vx "$1" "$file" > "$file.next" 2>/dev/null
+  mv -f "$file.next" "$file" 2>/dev/null || true
+}
+
+# Whether the stored entry <deliveryId> is a received answer to an approval
+# question the trierarch has not finished: it waits for the trierarch, which
+# takes it or leaves it for ordinary hand-over (approval-finish).
+aeolus_is_approval_answer_waiting() {
+  local dir file delivery question
+  dir="$(aeolus_store_dir)" || return 1
+  file="$(aeolus_approval_questions_file)" || return 1
+  [ -f "$file" ] || return 1
+  [ "$(aeolus_store_state "$1")" = received ] || return 1
+  [ ! -e "$dir/$1.permission-seen" ] || return 1
+  delivery="$(cat "$dir/$1.json" 2>/dev/null)" || return 1
+  [ "$(aeolus_json_string "$delivery" contentType)" = application/vnd.aeolus.answer+json ] || return 1
+  question="$(aeolus_json_string "$(aeolus_json_string "$delivery" payload)" questionId)"
+  [ -n "$question" ] && grep -qx "$question" "$file" 2>/dev/null
+}
+
 # The model a hook last saw the session run, for aeolus-fleet.sh to state on
 # every send: Codex names its active model in each hook payload.
 aeolus_model_file() {

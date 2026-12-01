@@ -91,16 +91,42 @@ hand_entry() {
   exit 1
 }
 
+# The oldest entry received or handed and not confirmed, other than an answer
+# waiting for the trierarch to count it.
+first_to_hand_again() {
+  local dir file id state
+  aeolus_store_drop_older_leases
+  dir="$(aeolus_store_dir)" || return 1
+  for file in "$dir"/*.state; do
+    [ -f "$file" ] || continue
+    id="${file##*/}"
+    id="${id%.state}"
+    [ ! -e "$dir/$id.shown" ] || continue
+    state="$(cut -d ' ' -f 1 "$file" 2>/dev/null)" || continue
+    case "$state" in received|handed) ;; *) continue ;; esac
+    aeolus_is_approval_answer_waiting "$id" && continue
+    printf '%s' "$id"
+    return 0
+  done
+  return 1
+}
+
 hand() {
   local id
   aeolus_send_owed "$identity"
   if id="$(aeolus_store_first onceMore)"; then
     handed_over "$id" "woken: ${id} to hand once more"
   fi
-  if id="$(aeolus_store_first received handed)"; then
+  if id="$(first_to_hand_again)"; then
     hand_entry "$id" "woken: handed ${id} over again: it was not confirmed"
   fi
   push_receive
+  if aeolus_is_approval_answer_waiting "$id"; then
+    # Kept received for the trierarch's approval-receive, even while whoami
+    # does not answer it (approval path 4.3).
+    aeolus_log "$identity" permission "answer ${id}: kept for the trierarch to count"
+    exit 1
+  fi
   hand_entry "$id" "woken: handed ${id} over"
 }
 
@@ -240,6 +266,7 @@ approval_finish() {
   if [ "$3" = take ]; then
     # Mark before reporting: a lost handled response cannot hand this answer.
     aeolus_store_mark "$id" handled || exit 1
+    aeolus_approval_question_forget "$(aeolus_json_string "$(aeolus_json_string "$(cat "$dir/$id.json")" payload)" questionId)"
     aeolus_report_end "$identity" "$id" handled
     aeolus_log "$identity" permission "answer from ${sender}: taken before hand-over"
   else
