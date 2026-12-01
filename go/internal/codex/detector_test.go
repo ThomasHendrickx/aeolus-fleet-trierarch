@@ -82,7 +82,7 @@ func TestCodexProbesEachModelOfTheCatalogItRunsWithHiddenOnesIncludedAndDeclares
 
 	var want []detection.Command
 	for _, slug := range []string{"gpt-6.1-sol", "gpt-6-luna", "gpt-5.5"} {
-		want = append(want, detection.Command{Program: "codex", Args: []string{"exec", "--skip-git-repo-check", "-m", slug, "Reply OK"}, Dir: neutralFolder, Timeout: time.Minute})
+		want = append(want, detection.Command{Program: "codex", Args: []string{"exec", "--skip-git-repo-check", "-m", slug, "--config=approval_policy=never", "Reply OK"}, Dir: neutralFolder, Timeout: time.Minute})
 	}
 	if !reflect.DeepEqual(codex.probed, want) {
 		t.Errorf("probes = %v, want %v", codex.probed, want)
