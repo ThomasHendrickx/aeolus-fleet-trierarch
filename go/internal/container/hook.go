@@ -16,12 +16,16 @@ import (
 )
 
 // RunHook runs a hook command as the ship's session in its container runs it, with the image's shell and the call on its stdin, and
-// answers its stderr and exit code; -1 when it did not end by ctx's deadline (guard design 7.3's check before the first turn, #631).
+// answers its stderr and exit code; -1 when it, or the removal of its container before and after it, did not end by ctx's deadline
+// (guard design 7.3's check before the first turn, #631).
 // The container sees only the ship's sockets folder, at its own path, and has no network. It is named as the session's container, a
 // container left of that name removed first, so the ship's socket answers it as a process of the ship's own session.
 func (r Runtime) RunHook(ctx context.Context, shipID string, folder string, shipFolder string, command string, call []byte) (string, int) {
-	_ = r.stopContainer(shipID)
-	defer func() { _ = r.stopContainer(shipID) }()
+	_ = r.stopContainerWithin(ctx, shipID)
+	if ctx.Err() != nil {
+		return "", -1
+	}
+	defer func() { _ = r.stopContainerWithin(ctx, shipID) }()
 	sockets := paths.ShipSockets(r.Sockets, shipID, shipFolder)
 	run := exec.CommandContext(ctx, r.Binary, "run", "--rm", "-i", "--read-only", "--name", containerName(shipID), "--userns=keep-id:"+sessionUser,
 		"--network", "none", "--volume", sockets+":"+sockets, "--entrypoint", "/bin/sh", r.Image, "-c", command)
@@ -55,8 +59,11 @@ func (r Runtime) RunOnce(ctx context.Context, shipID string, folder string, ship
 			return 0, err
 		}
 	}
-	_ = r.stopContainer(shipID)
-	defer func() { _ = r.stopContainer(shipID) }()
+	_ = r.stopContainerWithin(ctx, shipID)
+	if ctx.Err() != nil {
+		return 0, fmt.Errorf("the container of %s was not removed in time: %w", shipID, ctx.Err())
+	}
+	defer func() { _ = r.stopContainerWithin(ctx, shipID) }()
 	args := []string{
 		"run", "--rm", "--read-only", "--name", containerName(shipID),
 		"--memory-swap", r.Memory, "--memory", r.Memory, "--cpus", strconv.FormatFloat(r.Cpus, 'f', -1, 64), "--pids-limit", strconv.Itoa(pidsLimit),
