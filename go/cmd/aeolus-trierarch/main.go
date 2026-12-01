@@ -952,16 +952,16 @@ func claudeGuardProof(at paths.Paths, configuration config.Configuration, progra
 	proof := claudecode.GuardProof{Program: program, Version: claudeGuardProofFor(configuration.Runtime)}
 	if isInContainers(configuration.Runtime) {
 		proof.Ships = shipsPlaceOf(at, configuration)
-		proof.InContainer = proofContainer(configuration.Runtime)
+		proof.InContainer = proofContainer(configuration.Runtime, proof.Version)
 	}
 	return proof
 }
 
-// proofContainer runs the guard proof's session as a ship's session in a container of the session image: the scratch ship's socket
-// opened as the trierarch opens a ship's, each call checked on the host by the container guard check against the scratch home.
-func proofContainer(configured *config.Runtime) claudecode.ProofContainer {
+// proofContainer runs the guard proof's session as a ship's session in a container of the image: the scratch ship's socket opened as
+// the trierarch opens a ship's, each call checked on the host by the container guard check against the scratch home.
+func proofContainer(configured *config.Runtime, image string) claudecode.ProofContainer {
 	return func(ctx context.Context, scratch paths.Paths, entry reconciler.Entry, port int, env map[string]string, command []string) (int, error) {
-		running := container.Runtime{Binary: configured.Binary, Image: claudeGuardProofFor(configured), Homes: scratch.Homes, Sockets: scratch.Sockets, Memory: configured.Memory, Cpus: configured.Cpus}
+		running := container.Runtime{Binary: configured.Binary, Image: image, Homes: scratch.Homes, Sockets: scratch.Sockets, Memory: configured.Memory, Cpus: configured.Cpus}
 		sockets := shipSockets(scratch, "", running)
 		defer sockets.CloseAll()
 		if _, err := sockets.Open(entry.ShipID, entry.ShipFolder); err != nil {
