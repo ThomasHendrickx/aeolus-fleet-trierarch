@@ -567,3 +567,22 @@ describe('the pull receive path keeps and relays approval requests as the push p
     expect(withdrawalSchema.parse(sendsOf(stub)[0]?.payload)).toEqual({ questionId: passedId });
   });
 });
+
+describe('pass takes a request only from the ship the chain names last (4.4, until core says who a direct child is)', () => {
+  it('refuses to pass a request whose sender is not the ship its chain lists last, and asks nobody', async () => {
+    const relayedBySomeoneElse = aDelivery({
+      contentType: QUESTION_CONTENT_TYPE,
+      payload: childQuestion,
+      overrides: { messageId: CHILD_MESSAGE, senderShipId: OTHER_ID, senderName: 'stranger' },
+    });
+    fleet = await crewed(ownedBy('agent'), [relayedBySomeoneElse]);
+    await hand();
+    clearStore();
+
+    const result = await run({ script: 'aeolus-ask.sh', args: ['pass', CHILD_QUESTION] });
+
+    expect(result.status).toBe(2);
+    expect(bodiesTo(fleet, ASK_PATH)).toEqual([]);
+    expect(sendsOf(fleet)).toEqual([]);
+  });
+});
