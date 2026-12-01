@@ -12,6 +12,11 @@ import (
 	"unicode/utf8"
 )
 
+// SelfCheckSession is the session the trierarch names in the call it gives a session's installed hook before its first turn (guard
+// design 7.3): the call is judged as any other, but its refusal is neither recorded nor observed, so the ship's refusals and activity
+// are only what its session tried.
+const SelfCheckSession = "aeolus-guard-self-check"
+
 // Deadline is guard check's own deadline, below the hook's timeout.
 const Deadline = 5 * time.Second
 
@@ -119,6 +124,12 @@ func (c Checker) Check(ctx context.Context, input io.ReadCloser) Answer {
 	}
 	if cause != "" {
 		result = outcome{call: read, refusal: failed(cause)}
+	}
+	if result.call.isSelfCheck {
+		if result.refusal == nil {
+			return Answer{}
+		}
+		return deny(result.refusal)
 	}
 	refusal := c.keepRefusal(bounded, result)
 	c.observe(bounded, result.call.tool, refusal)

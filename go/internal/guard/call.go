@@ -74,10 +74,13 @@ type call struct {
 	patchTargets []string
 	isInternal   bool
 	isAllMCP     bool
+	// isSelfCheck is the trierarch's own check of a session's installed hook, not a call of the session.
+	isSelfCheck bool
 }
 
 // hookInput is a harness's PreToolUse hook input, as far as the guard reads it.
 type hookInput struct {
+	SessionID string          `json:"session_id"`
 	ToolName  string          `json:"tool_name"`
 	ToolInput json.RawMessage `json:"tool_input"`
 	Cwd       string          `json:"cwd"`
@@ -91,7 +94,7 @@ func readCall(input io.Reader, harness string) (call, error) {
 	if hook.ToolName == "" {
 		return call{}, errors.New("hook input names no tool")
 	}
-	read := call{tool: hook.ToolName, input: hook.ToolInput, cwd: hook.Cwd}
+	read := call{tool: hook.ToolName, input: hook.ToolInput, cwd: hook.Cwd, isSelfCheck: hook.SessionID == SelfCheckSession}
 	if harness == "codex" {
 		if err := read.readCodex(); err != nil {
 			return call{}, err
