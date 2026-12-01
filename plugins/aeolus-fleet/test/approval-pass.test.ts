@@ -312,7 +312,7 @@ describe('the child withdraws a passed request', () => {
 
 const FORMER_OWNER_ID = OWNER_ID;
 const NEW_OWNER_ID = 'shp_01m3tbfspe96yf1rnr4ank9h1k';
-const unavailable: StubAnswer = { status: 503, body: { code: 'SERVICE_UNAVAILABLE', message: 'busy' } };
+const failing: StubAnswer = { status: 500, body: { code: 'INTERNAL_SERVER_ERROR', message: 'the send was not stored' } };
 
 /** whoami of the ship after its owner changed to another agent, or to a chain with argo at its root. */
 const ownedAfterChange = (ownerRoot: 'person' | 'argo'): StubAnswer => ({
@@ -502,7 +502,7 @@ describe('a relay the fleet does not take is kept to be relayed again', () => {
   it('neither acknowledges an answer whose relay failed, nor shows it to the session, and relays it at the next hand-over', async () => {
     const { passedId } = await passedUp(ownedBy('agent'), []);
     const answer = ownerAnswer(passedId);
-    const stub = await thenFleet({ whoami: ownedBy('agent'), deliveries: [answer, answer], sends: [unavailable, sent] });
+    const stub = await thenFleet({ whoami: ownedBy('agent'), deliveries: [answer, answer], sends: [failing, sent] });
 
     const first = await hand();
     expect(first.status).toBe(1);
@@ -518,7 +518,7 @@ describe('a relay the fleet does not take is kept to be relayed again', () => {
   it('neither acknowledges a withdrawal whose relay failed, and relays it at the next hand-over', async () => {
     const { passedId } = await passedUp(ownedBy('agent'), []);
     const withdrawal = aDelivery({ contentType: WITHDRAWAL_CONTENT_TYPE, payload: { questionId: CHILD_QUESTION } });
-    const stub = await thenFleet({ whoami: ownedBy('agent'), deliveries: [withdrawal, withdrawal], sends: [unavailable, sent] });
+    const stub = await thenFleet({ whoami: ownedBy('agent'), deliveries: [withdrawal, withdrawal], sends: [failing, sent] });
 
     await hand();
     expect(bodiesTo(stub, ACK_PATH)).toEqual([]);

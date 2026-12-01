@@ -16,8 +16,9 @@
 #   it received, up to its own owner (approval path design, section 4.4): the
 #   same request, its own name added to the chain, under a question uuid of
 #   its own. The plugin keeps the link, and relays the owner's answer to the
-#   child (aeolus_store_put runs `intercept` for each delivery it stores), or
-#   the child's withdrawal to the owner.
+#   child, or the child's withdrawal to the owner: aeolus_store_put runs
+#   `intercept` for each delivery it stores, and `aeolus-fleet.sh receive`
+#   runs `receive-answer` on what receive answers.
 #
 #   <question>: --title <title> [--context <context>]
 #               --option <label> <detail> (once per option, numbered from 1 in order)
@@ -225,37 +226,103 @@ ANSWER_CONTENT_TYPE='application/vnd.aeolus.answer+json'
 QUESTION_CONTENT_TYPE='application/vnd.aeolus.question+json'
 NO_PERSON_NOTE="no person at the root of this ship's owner chain: nobody is asked"
 
-# The folder's approval requests received (one file per question uuid, the
-# delivery as received) and the requests it passed up (one line each:
-# <child question> <child message> <child ship> <request id> <passed question>
-# <owner ship> <chain sent, as JSON> <model>).
+# The folder's approval path state (approval path design, section 4.4):
+# received/<child question>.json, each open approval request received, the
+# delivery as received; links/<child question>, each request passed up, one
+# line: <child message> <child ship> <request id> <passed question> <its
+# message, - until asked> <owner ship> <chain sent, as JSON> <model, ->; and
+# closed/<passed question>, each passed question no longer open, holding its
+# child question.
 approvals_dir() {
   local dir
   dir="$(aeolus_ships_dir)" || return 1
   printf '%s/%s.approvals' "$dir" "$(aeolus_key "$(aeolus_folder)")"
 }
 
-passes_file() {
-  printf '%s/passes' "$(approvals_dir)"
+received_file() { printf '%s/received/%s.json' "$(approvals_dir)" "$1"; }
+link_file() { printf '%s/links/%s' "$(approvals_dir)" "$1"; }
+closed_file() { printf '%s/closed/%s' "$(approvals_dir)" "$1"; }
+
+# Reads the link of the child question <q> into link_*; fails without one.
+read_link() {
+  local line
+  line="$(cat "$(link_file "$1")" 2>/dev/null)" && [ -n "$line" ] || return 1
+  read -r link_message link_child link_request link_passed link_passed_message link_owner link_chain link_model <<< "$line"
+  [ "$link_model" != - ] || link_model=''
 }
 
-# whoami as the fleet answers it now, in whoami; exits as aeolus-fleet.sh does.
+# Writes the link of <child question> with the fields read_link reads, in order.
+write_link() {
+  local file
+  file="$(link_file "$1")"
+  mkdir -p "${file%/*}" || return 1
+  shift
+  printf '%s %s %s %s %s %s %s %s\n' "$@" > "$file.tmp" && mv "$file.tmp" "$file"
+}
+
+# The child question whose passed question is <passed>, from the open links.
+child_of_passed() {
+  local file child message ship request passed rest
+  for file in "$(approvals_dir)"/links/*; do
+    [ -f "$file" ] || continue
+    read -r message ship request passed rest < "$file"
+    [ "$passed" != "$1" ] || { printf '%s' "${file##*/}"; return 0; }
+  done
+  return 1
+}
+
+# The passed question <passed> of <child question> is no longer open.
+close_passed() {
+  mkdir -p "$(approvals_dir)/closed" && printf '%s\n' "$2" > "$(closed_file "$1")"
+}
+
+# The request <child question> is answered or withdrawn: nothing is open for it.
+end_request() {
+  rm -f "$(link_file "$1")" "$(received_file "$1")"
+}
+
+# whoami as the fleet answers it now, in whoami; returns as aeolus-fleet.sh does.
+whoami_now() {
+  whoami="$("$(dirname "$0")/aeolus-fleet.sh" whoami)"
+}
+
+# As whoami_now, but exits as aeolus-fleet.sh does: for the pass command.
 read_whoami() {
   local status
-  whoami="$("$(dirname "$0")/aeolus-fleet.sh" whoami)"
+  whoami_now
   status=$?
   [ "$status" -eq 0 ] || { printf '%s\n' "$whoami"; exit "$status"; }
 }
 
-# Sends the child ship <shipId> the answer to its question <child message>:
-# <payload JSON> <child ship id> <child message> <key>.
+# Calls aeolus-fleet.sh <call> with <input> on stdin; sets answered, returns its status.
+fleet_call() {
+  answered="$(printf '%s' "$2" | "$(dirname "$0")/aeolus-fleet.sh" "$1" -)"
+}
+
+# Sends <ship id> <content type> <payload JSON> <key> [<inReplyTo>]; returns as aeolus-fleet.sh does.
+send_ship() {
+  fleet_call send "{\"selector\":{\"kind\":\"ship\",\"shipId\":\"$1\"},\"contentType\":\"$2\",\"payload\":\"$(json "$3")\"${5:+,\"inReplyTo\":\"$5\"},\"idempotencyKey\":\"$4\"${model:+,\"model\":\"$(json "$model")\"}}"
+}
+
+# Withdraws the passed question <passed> at the owner <owner ship>.
+withdraw_passed() {
+  send_ship "$2" "$WITHDRAWAL_CONTENT_TYPE" "{\"questionId\":\"$1\"}" "approval-withdrawal-$1"
+}
+
+# Answers the child's question: <child question> <payload JSON> <key>, from its received request.
 answer_child() {
-  local input output status
-  input="{\"selector\":{\"kind\":\"ship\",\"shipId\":\"$2\"},\"contentType\":\"${ANSWER_CONTENT_TYPE}\",\"payload\":\"$(json "$1")\",\"inReplyTo\":\"$3\",\"idempotencyKey\":\"$4\"${model:+,\"model\":\"$(json "$model")\"}}"
-  output="$(printf '%s' "$input" | "$(dirname "$0")/aeolus-fleet.sh" send -)"
-  status=$?
-  printf '%s\n' "$output"
-  return "$status"
+  local delivery
+  delivery="$(cat "$(received_file "$1")" 2>/dev/null)" || return 1
+  send_ship "$(aeolus_json_string "$delivery" senderShipId)" "$ANSWER_CONTENT_TYPE" "$2" "$3" "$(aeolus_json_string "$delivery" messageId)"
+}
+
+# Answers the child's question <child question> with the denial no person at
+# the root gives, decided by this ship <name>, with the chain it received.
+deny_not_asked() {
+  local payload approval
+  payload="$(aeolus_json_string "$(cat "$(received_file "$1")" 2>/dev/null)" payload)"
+  approval="$(aeolus_json_value "$payload" approval)"
+  answer_child "$1" "{\"questionId\":\"$1\",\"option\":3,\"note\":\"$(json "$NO_PERSON_NOTE")\",\"approval\":{\"requestId\":$(aeolus_json_value "$approval" requestId),\"decidedBy\":{\"kind\":\"agent\",\"name\":\"$(json "$2")\"},\"chain\":$(aeolus_json_value "$approval" chain)}}" "approval-not-asked-$1"
 }
 
 # Rebuilds the request's approval object with <chain JSON> as its chain.
@@ -265,155 +332,275 @@ approval_with_chain() {
     "$(aeolus_json_value "$1" why)" "$(aeolus_json_value "$1" trigger)" "$2"
 }
 
-# The approval request <child question uuid> that was received, as its payload.
-received_request() {
-  local file
-  file="$(approvals_dir)/$1.json"
-  [ -f "$file" ] || return 1
-  aeolus_json_string "$(cat "$file")" payload
+# Asks the owner <owner ship> the received request <child question>, as this
+# ship <name> passing it up, under the passed question <passed>, new when
+# empty. The link is kept before the ask, so a retry asks with the same uuid
+# and key. Returns as aeolus-fleet.sh does.
+ask_owner() {
+  local delivery payload approval chain passed="$4" context='' status
+  delivery="$(cat "$(received_file "$1")" 2>/dev/null)" || return 1
+  payload="$(aeolus_json_string "$delivery" payload)"
+  approval="$(aeolus_json_value "$payload" approval)"
+  chain="$(aeolus_json_value "$approval" chain)"
+  chain="${chain%]},\"$(json "$3")\"]"
+  [ -n "$passed" ] || passed="$(new_uuid)"
+  write_link "$1" "$(aeolus_json_string "$delivery" messageId)" "$(aeolus_json_string "$delivery" senderShipId)" \
+    "$(aeolus_json_string "$approval" requestId)" "$passed" - "$2" "$chain" "${model:--}" || return 1
+  [ -z "$(aeolus_json_value "$payload" context)" ] || context=",\"context\":$(aeolus_json_value "$payload" context)"
+  fleet_call ask "{\"id\":\"${passed}\",\"title\":$(aeolus_json_value "$payload" title)${context},\"options\":$(aeolus_json_value "$payload" options),\"pick\":$(aeolus_json_value "$payload" pick),\"approval\":$(approval_with_chain "$approval" "$chain"),\"selector\":{\"kind\":\"ship\",\"shipId\":\"$2\"},\"idempotencyKey\":\"question-${passed}\"${model:+,\"model\":\"$(json "$model")\"}}"
+  status=$?
+  [ "$status" -eq 0 ] || return "$status"
+  write_link "$1" "$(aeolus_json_string "$delivery" messageId)" "$(aeolus_json_string "$delivery" senderShipId)" \
+    "$(aeolus_json_string "$approval" requestId)" "$passed" "$(aeolus_json_string "$answered" messageId)" "$2" "$chain" "${model:--}" || return 1
+  passed_id="$passed"
 }
 
 # Passes the received request <questionId> up (the pass command).
 pass_up() {
-  local file delivery payload approval chain own_chain owner_id root name
-  file="$(approvals_dir)/$1.json"
-  [ -f "$file" ] || usage "no approval request with the uuid $1 was received"
-  delivery="$(cat "$file")"
-  payload="$(aeolus_json_string "$delivery" payload)"
-  approval="$(aeolus_json_value "$payload" approval)"
+  local name owner_id root reuse=''
+  [ -f "$(received_file "$1")" ] || usage "no approval request with the uuid $1 is open: none was received, or its child withdrew it"
   read_whoami
   name="$(aeolus_json_string "$whoami" name)"
   owner_id="$(aeolus_json_string "$whoami" ownerShipId)"
   root="$(aeolus_json_string "$whoami" ownerRoot)"
-  chain="$(aeolus_json_value "$approval" chain)"
-  own_chain="${chain%]},\"$(json "$name")\"]"
+  if read_link "$1"; then
+    [ -n "$model" ] || model="$link_model"
+    if [ "$link_owner" = "$owner_id" ] && [ "$root" = person ]; then
+      reuse="$link_passed"
+    else
+      withdraw_passed "$link_passed" "$link_owner" || { printf '%s\n' "$answered"; exit 1; }
+      close_passed "$link_passed" "$1"
+    fi
+  fi
   if [ -z "$owner_id" ] || [ "$root" != person ]; then
-    answer_child "{\"questionId\":\"$1\",\"option\":3,\"note\":\"$(json "$NO_PERSON_NOTE")\",\"approval\":{\"requestId\":$(aeolus_json_value "$approval" requestId),\"decidedBy\":{\"kind\":\"agent\",\"name\":\"$(json "$name")\"},\"chain\":${chain}}}" \
-      "$(aeolus_json_string "$delivery" senderShipId)" "$(aeolus_json_string "$delivery" messageId)" "approval-not-asked-$1" || exit 1
+    deny_not_asked "$1" "$name" || { printf '%s\n' "$answered"; exit 1; }
+    end_request "$1"
     echo "aeolus: no person at the root of this ship's owner chain: the child is answered, nobody is asked"
     return 0
   fi
-  local passed_id context='' options pick
-  passed_id="$(new_uuid)"
-  [ -z "$(aeolus_json_value "$payload" context)" ] || context=",\"context\":$(aeolus_json_value "$payload" context)"
-  options="$(aeolus_json_value "$payload" options)"
-  pick="$(aeolus_json_value "$payload" pick)"
-  mkdir -p "$(approvals_dir)" || exit 1
-  printf '%s %s %s %s %s %s %s %s\n' "$1" "$(aeolus_json_string "$delivery" messageId)" "$(aeolus_json_string "$delivery" senderShipId)" \
-    "$(aeolus_json_string "$approval" requestId)" "$passed_id" "$owner_id" "$own_chain" "${model:--}" >> "$(passes_file)" || exit 1
-  echo "aeolus: question ${passed_id}"
-  local input output status
-  input="{\"id\":\"${passed_id}\",\"title\":$(aeolus_json_value "$payload" title)${context},\"options\":${options},\"pick\":${pick},\"approval\":$(approval_with_chain "$approval" "$own_chain"),\"selector\":{\"kind\":\"ship\",\"shipId\":\"${owner_id}\"},\"idempotencyKey\":\"question-${passed_id}\"${model:+,\"model\":\"$(json "$model")\"}}"
-  output="$(printf '%s' "$input" | "$(dirname "$0")/aeolus-fleet.sh" ask -)"
+  local status passed_id=''
+  ask_owner "$1" "$owner_id" "$name" "$reuse"
   status=$?
-  printf '%s\n' "$output"
+  printf '%s\n' "$answered"
   [ "$status" -eq 0 ] || exit "$status"
-  keep_asked "$passed_id" "{\"kind\":\"ship\",\"shipId\":\"${owner_id}\"}"
+  echo "aeolus: question ${passed_id}"
   echo "aeolus: passed question $1 up as question ${passed_id}; its answer is relayed to the child, and the child's withdrawal to the owner."
 }
 
-# Acknowledges the delivery <id> and ends it handled, so the session never
-# sees it. Fails when the fleet did not take the ack.
-take_delivery() {
-  "$(dirname "$0")/aeolus-fleet.sh" ack "$1" >/dev/null 2>&1 || return 1
-  aeolus_store_mark "$1" handled
-  aeolus_report_end "$(aeolus_identity_file)" "$1" handled
+# The names a chain <JSON array> lists, one per line. Ship names hold no quote.
+chain_names() {
+  printf '%s' "$1" | grep -o '"[^"]*"' | tr -d '"'
 }
 
-# Whether the answer <payload> to the passed request <link fields...> counts
-# (design 4.1), and the decidedBy and chain to relay: sets decided and chain, or
-# failure to the reason that it does not count.
+# Whether the answer <payload> to the passed request counts (design 4.1,
+# checks 1 to 3 done by the caller), and the decidedBy and chain to relay:
+# sets decided and chain, or failure to the reason it does not count.
 count_answer() {
-  local delivery="$1" payload="$2" owner_id="$3" request="$4" sent_chain="$5" kind owner_name root answer_approval answer_chain name
-  [ "$(aeolus_json_string "$delivery" senderShipId)" = "$owner_id" ] || { failure="its sender is not the owner the request was passed to"; return 1; }
-  read_whoami
-  [ "$(aeolus_json_string "$whoami" ownerShipId)" = "$owner_id" ] || { failure="its sender is not the owner whoami names now"; return 1; }
+  local payload="$1" kind owner_name answer_approval answer_chain sent_names answer_names name position
   kind="$(aeolus_json_string "$whoami" ownerKind)"
   owner_name="$(aeolus_json_string "$whoami" ownerName)"
-  root="$(aeolus_json_string "$whoami" ownerRoot)"
   answer_approval="$(aeolus_json_value "$payload" approval)"
-  if [ -n "$answer_approval" ]; then
-    [ "$(aeolus_json_string "$answer_approval" requestId)" = "$request" ] || { failure="its requestId is not the request's"; return 1; }
+  if [ -n "$answer_approval" ] && [ "$(aeolus_json_string "$answer_approval" requestId)" != "$link_request" ]; then
+    failure="its requestId is not the request's"
+    return 1
   fi
-  if [ "$root" != person ]; then
-    decided=none
-    return 0
-  fi
+  chain="$link_chain"
   case "$kind" in
-    person) decided='{"kind":"person"}'; chain="$sent_chain" ;;
+    person) decided='{"kind":"person"}' ;;
     agent|app)
       if [ -z "$answer_approval" ]; then
         decided="{\"kind\":\"${kind}\",\"name\":\"$(json "$owner_name")\"}"
-        chain="$sent_chain"
-      else
-        answer_chain="$(aeolus_json_value "$answer_approval" chain)"
-        case "$answer_chain" in "${sent_chain%]}"*) ;; *) failure="its chain does not start with the chain sent up"; return 1 ;; esac
-        decided="$(aeolus_json_value "$answer_approval" decidedBy)"
-        name="$(aeolus_json_string "$decided" name)"
-        if [ "$(aeolus_json_string "$decided" kind)" != person ] && [ "$name" != "$owner_name" ]; then
-          case "$answer_chain" in *"\"${name}\""*) ;; *) failure="its decidedBy is not consistent with its chain"; return 1 ;; esac
-        fi
-        chain="$answer_chain"
+        return 0
       fi
+      answer_chain="$(aeolus_json_value "$answer_approval" chain)"
+      sent_names="$(chain_names "$link_chain")"
+      answer_names="$(chain_names "$answer_chain")"
+      [ "$(printf '%s\n' "$answer_names" | head -n "$(printf '%s\n' "$sent_names" | wc -l)")" = "$sent_names" ] \
+        || { failure="its chain does not start with the chain sent up"; return 1; }
+      decided="$(aeolus_json_value "$answer_approval" decidedBy)"
+      case "$(aeolus_json_string "$decided" kind)" in
+        person) decided='{"kind":"person"}' ;;
+        agent|app)
+          name="$(aeolus_json_string "$decided" name)"
+          if [ "$name" != "$owner_name" ]; then
+            # A ship the answer's chain lists after the sender: the sender's claim for the ships above it.
+            position="$(printf '%s\n' "$answer_names" | grep -n -x -F -- "$owner_name" | head -n 1 | cut -d: -f1)"
+            [ -n "$position" ] && printf '%s\n' "$answer_names" | tail -n "+$((position + 1))" | grep -q -x -F -- "$name" \
+              || { failure="its decidedBy is not its sender or a ship its chain lists after it"; return 1; }
+          fi
+          decided="{\"kind\":\"$(aeolus_json_string "$decided" kind)\",\"name\":\"$(json "$name")\"}"
+          ;;
+        *) failure="its decidedBy is not a person, an agent or an app"; return 1 ;;
+      esac
+      chain="$answer_chain"
       ;;
     *) failure="the owner's kind is not known"; return 1 ;;
   esac
   return 0
 }
 
-# What the plugin does with the delivery <id> just stored: records an approval
-# request, relays an answer to a passed request or a withdrawal of one. Exits 0
-# when it took the delivery (the session sees none), else 1.
-intercept() {
-  local delivery content_type payload question line link_question
-  delivery="$(cat "$(aeolus_store_dir)/$1.json" 2>/dev/null)" || return 1
+# Acknowledges the delivery <JSON> taken on the <push|pull> path; on the push
+# path also ends it handled, so the session never sees it. Fails when the
+# fleet did not take the ack.
+take_delivery() {
+  local id
+  id="$(aeolus_json_string "$1" deliveryId)"
+  "$(dirname "$0")/aeolus-fleet.sh" ack "$id" >/dev/null 2>&1 || return 1
+  [ "$2" = push ] || return 0
+  aeolus_store_mark "$id" handled
+  aeolus_report_end "$(aeolus_identity_file)" "$id" handled
+}
+
+# Takes the delivery <JSON> <path> without relaying it: <why not counted>.
+not_counted() {
+  take_delivery "$1" "$2" || return 4
+  aeolus_log "$(aeolus_identity_file)" approval "answer not counted: $3"
+  return 0
+}
+
+# Relays the owner's answer <delivery> <path> to the passed question of the
+# child question <child>, whose link read_link read (design 4.1 and 4.4).
+relay_answer() {
+  local delivery="$1" path="$2" child="$3" payload owner_id root name result failure='' decided='' chain='' passed_id=''
+  payload="$(aeolus_json_string "$delivery" payload)"
+  [ "$link_passed_message" != - ] && [ "$(aeolus_json_string "$delivery" inReplyTo)" = "$link_passed_message" ] \
+    || { not_counted "$delivery" "$path" "it does not reply to the passed question"; return; }
+  [ "$(aeolus_json_string "$delivery" senderShipId)" = "$link_owner" ] \
+    || { not_counted "$delivery" "$path" "its sender is not the owner the request was passed to"; return; }
+  whoami_now || return 4
+  owner_id="$(aeolus_json_string "$whoami" ownerShipId)"
+  root="$(aeolus_json_string "$whoami" ownerRoot)"
+  name="$(aeolus_json_string "$whoami" name)"
+  if [ "$owner_id" != "$link_owner" ]; then
+    # The owner changed while the passed question was open: withdraw it, and
+    # pass afresh to the owner whoami names now, or deny with no person at the root.
+    withdraw_passed "$link_passed" "$link_owner" || return 4
+    close_passed "$link_passed" "$child" || return 4
+    if [ -z "$owner_id" ] || [ "$root" != person ]; then
+      deny_not_asked "$child" "$name" || return 4
+      end_request "$child"
+    else
+      ask_owner "$child" "$owner_id" "$name" '' || return 4
+    fi
+    not_counted "$delivery" "$path" "its sender is not the owner whoami names now"
+    return
+  fi
+  if [ "$root" != person ]; then
+    deny_not_asked "$child" "$name" || return 4
+    take_delivery "$delivery" "$path" || return 4
+    close_passed "$link_passed" "$child"
+    end_request "$child"
+    aeolus_log "$(aeolus_identity_file)" approval "answer not counted: no person at the root of this ship's owner chain"
+    return 0
+  fi
+  if ! count_answer "$payload"; then
+    not_counted "$delivery" "$path" "$failure"
+    return
+  fi
+  result="{\"questionId\":\"${child}\""
+  [ -z "$(aeolus_json_value "$payload" option)" ] || result="${result},\"option\":$(aeolus_json_value "$payload" option)"
+  [ -z "$(aeolus_json_value "$payload" note)" ] || result="${result},\"note\":$(aeolus_json_value "$payload" note)"
+  result="${result},\"approval\":{\"requestId\":\"${link_request}\",\"decidedBy\":${decided},\"chain\":${chain}}}"
+  answer_child "$child" "$result" "approval-answer-${link_passed}" || return 4
+  take_delivery "$delivery" "$path" || return 4
+  close_passed "$link_passed" "$child"
+  end_request "$child"
+  return 0
+}
+
+# What the plugin does with a delivery <JSON> received on the <push|pull>
+# path: keeps an approval request, relays an answer to a passed request or a
+# withdrawal of one. Returns 0 when it took the delivery (the session sees
+# none), 1 when the delivery is the session's, and 4 when a fleet call failed:
+# the delivery is not acknowledged, so the fleet hands it over again.
+relay() {
+  local delivery="$1" path="$2" content_type payload question sender child
   content_type="$(aeolus_json_string "$delivery" contentType)"
   payload="$(aeolus_json_string "$delivery" payload)"
+  sender="$(aeolus_json_string "$delivery" senderShipId)"
+  question="$(aeolus_json_string "$payload" questionId)"
   case "$content_type" in
     "$QUESTION_CONTENT_TYPE")
-      [ -n "$(aeolus_json_value "$payload" approval)" ] || return 1
-      mkdir -p "$(approvals_dir)" || return 1
-      printf '%s' "$delivery" > "$(approvals_dir)/$(aeolus_json_string "$payload" id).json"
+      question="$(aeolus_json_string "$payload" id)"
+      [ -n "$(aeolus_json_value "$payload" approval)" ] && is_uuid "$question" || return 1
+      mkdir -p "$(approvals_dir)/received" || return 1
+      [ -f "$(received_file "$question")" ] || printf '%s' "$delivery" > "$(received_file "$question")"
+      return 1
+      ;;
+    "$WITHDRAWAL_CONTENT_TYPE")
+      is_uuid "$question" || return 1
+      if read_link "$question"; then
+        [ "$sender" = "$link_child" ] || return 1
+        model="$link_model"
+        withdraw_passed "$link_passed" "$link_owner" || return 4
+        take_delivery "$delivery" "$path" || return 4
+        close_passed "$link_passed" "$question"
+        end_request "$question"
+        return 0
+      fi
+      # Withdrawn before it was passed: it can no longer be passed; the session sees the withdrawal.
+      if [ "$(aeolus_json_string "$(cat "$(received_file "$question")" 2>/dev/null)" senderShipId)" = "$sender" ]; then
+        rm -f "$(received_file "$question")"
+      fi
       return 1
       ;;
     "$ANSWER_CONTENT_TYPE")
-      question="$(aeolus_json_string "$payload" questionId)"
-      line="$(grep -m 1 " ${question} " "$(passes_file)" 2>/dev/null)" || return 1
+      is_uuid "$question" || return 1
+      if [ -f "$(closed_file "$question")" ]; then
+        # An answer to a passed question no longer open. Its request may wait
+        # on a fresh pass the fleet did not take yet: ask again, same uuid and key.
+        child="$(cat "$(closed_file "$question")")"
+        if read_link "$child" && [ "$link_passed_message" = - ]; then
+          model="$link_model"
+          whoami_now || return 4
+          ask_owner "$child" "$link_owner" "$(aeolus_json_string "$whoami" name)" "$link_passed" || return 4
+        fi
+        not_counted "$delivery" "$path" "the passed question is no longer open"
+        return
+      fi
+      child="$(child_of_passed "$question")" || return 1
+      read_link "$child" || return 1
+      model="$link_model"
+      relay_answer "$delivery" "$path" "$child"
+      return
       ;;
-    "$WITHDRAWAL_CONTENT_TYPE")
-      question="$(aeolus_json_string "$payload" questionId)"
-      line="$(grep -m 1 "^${question} " "$(passes_file)" 2>/dev/null)" || return 1
-      ;;
-    *) return 1 ;;
   esac
-  local child_message child_ship request passed owner_id sent_chain
-  read -r link_question child_message child_ship request passed owner_id sent_chain model <<< "$line"
-  [ "$model" != - ] || model=''
-  if [ "$content_type" = "$WITHDRAWAL_CONTENT_TYPE" ]; then
-    [ "$(aeolus_json_string "$delivery" senderShipId)" = "$child_ship" ] || return 1
-    take_delivery "$1" || return 1
-    send_to "{\"kind\":\"ship\",\"shipId\":\"${owner_id}\"}" "$WITHDRAWAL_CONTENT_TYPE" "{\"questionId\":\"${passed}\"}" "approval-withdrawal-${passed}" >/dev/null
-    return 0
-  fi
-  [ "$question" = "$passed" ] || return 1
-  take_delivery "$1" || return 1
-  local failure='' decided='' chain=''
-  if ! count_answer "$delivery" "$payload" "$owner_id" "$request" "$sent_chain"; then
-    aeolus_log "$(aeolus_identity_file)" approval "answer not counted: ${failure}"
-    return 0
-  fi
-  local result
-  if [ "$decided" = none ]; then
-    name="$(aeolus_json_string "$whoami" name)"
-    result="{\"questionId\":\"${link_question}\",\"option\":3,\"note\":\"$(json "$NO_PERSON_NOTE")\",\"approval\":{\"requestId\":\"${request}\",\"decidedBy\":{\"kind\":\"agent\",\"name\":\"$(json "$name")\"},\"chain\":${sent_chain}}}"
-  else
-    result="{\"questionId\":\"${link_question}\""
-    [ -z "$(aeolus_json_value "$payload" option)" ] || result="${result},\"option\":$(aeolus_json_value "$payload" option)"
-    [ -z "$(aeolus_json_value "$payload" note)" ] || result="${result},\"note\":$(aeolus_json_value "$payload" note)"
-    result="${result},\"approval\":{\"requestId\":\"${request}\",\"decidedBy\":${decided},\"chain\":${chain}}}"
-  fi
-  answer_child "$result" "$child_ship" "$child_message" "approval-answer-${passed}" >/dev/null
-  return 0
+  return 1
+}
+
+# Each element of the JSON array <JSON>, one per line.
+json_elements() {
+  printf '%s' "$1" | tr -d '\n' | LC_ALL=C awk '
+    {
+      text = $0; depth = 0; start = 0
+      for (at = 1; at <= length(text); at++) {
+        character = substr(text, at, 1)
+        if (character == "\"") {
+          for (at++; at <= length(text); at++) {
+            if (substr(text, at, 1) == "\\") { at++; continue }
+            if (substr(text, at, 1) == "\"") break
+          }
+          continue
+        }
+        if (character == "{" || character == "[") { if (depth++ == 1) start = at; continue }
+        if (character == "}" || character == "]") { if (--depth == 1) print substr(text, start, at - start + 1); continue }
+      }
+    }'
+}
+
+# A receive answer <JSON> as the session gets it: each delivery relay took
+# left out, and each delivery whose relay the fleet did not take too, as the
+# fleet hands it over again.
+receive_answer() {
+  local deliveries delivery kept='' status
+  deliveries="$(aeolus_json_value "$1" deliveries)"
+  while IFS= read -r delivery; do
+    [ -n "$delivery" ] || continue
+    ( relay "$delivery" pull ) >/dev/null 2>&1
+    status=$?
+    [ "$status" -ne 1 ] || kept="${kept:+${kept},}${delivery}"
+  done <<< "$(json_elements "$deliveries")"
+  printf '%s\n' "${1/"$deliveries"/[${kept}]}"
 }
 
 command="${1:-}"
@@ -428,8 +615,11 @@ case "$command" in
     ;;
   intercept)
     aeolus_is_delivery_id "${1:-}" || usage "intercept takes a delivery id"
-    intercept "$1"
+    relay "$(cat "$(aeolus_store_dir)/$1.json" 2>/dev/null)" push
     exit $?
+    ;;
+  receive-answer)
+    receive_answer "$(cat)"
     ;;
   ask)
     read_question "$@"
