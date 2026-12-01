@@ -78,5 +78,5 @@ esac
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	return detectionOf(at, nil, folder, filepath.Join(folder, "aeolus-trierarch"), warn)
+	return detectionOf(at, nil, folder, filepath.Join(folder, "aeolus-trierarch"), warn, config.Configuration{})
 }
