@@ -186,3 +186,15 @@ func TestInAContainerASessionWithoutARuleSetStartsWithoutAProof(t *testing.T) {
 		t.Fatalf("Launch = %v, started %d, want it started", err, len(running.started))
 	}
 }
+
+// curl says its own error before the body it was answered with, the guard's refusal.
+func TestInAContainerASessionStartsWhenItsHookRefusesAfterCurlsOwnLine(t *testing.T) {
+	harness, running, _ := aContainerGuardedHarness(t)
+	harness.Runtime.(aContainerRuntime).hooks.answer = func(context.Context, string, []byte) (string, int) {
+		return "curl: (22) The requested URL returned error: 403\nRefused by the guard: protected: /home/ubuntu/.claude/settings.json.\n", 2
+	}
+
+	if err := harness.Launch(anEntry(t), true, "launch-1"); err != nil || len(running.started) != 1 {
+		t.Fatalf("Launch = %v, started %d, want it started on the refusal", err, len(running.started))
+	}
+}
