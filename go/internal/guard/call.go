@@ -72,8 +72,10 @@ type call struct {
 	// command is the shell input of a shell call.
 	command      string
 	patchTargets []string
-	isInternal   bool
-	isAllMCP     bool
+	// background is the harness flag that runs the tool in the background.
+	background bool
+	isInternal bool
+	isAllMCP   bool
 }
 
 // hookInput is a harness's PreToolUse hook input, as far as the guard reads it.
@@ -91,7 +93,7 @@ func readCall(input io.Reader, harness string) (call, error) {
 	if hook.ToolName == "" {
 		return call{}, errors.New("hook input names no tool")
 	}
-	read := call{tool: hook.ToolName, input: hook.ToolInput, cwd: hook.Cwd}
+	read := call{tool: hook.ToolName, input: hook.ToolInput, cwd: hook.Cwd, background: runsInBackground(hook.ToolInput)}
 	if harness == "codex" {
 		if err := read.readCodex(); err != nil {
 			return call{}, err
@@ -109,6 +111,15 @@ func readCall(input io.Reader, harness string) (call, error) {
 		read.command = shell.Command
 	}
 	return read, nil
+}
+
+// runsInBackground is whether the tool input asks the harness to run the call
+// in the background (Claude Code's run_in_background).
+func runsInBackground(input json.RawMessage) bool {
+	var flag struct {
+		RunInBackground bool `json:"run_in_background"`
+	}
+	return json.Unmarshal(input, &flag) == nil && flag.RunInBackground
 }
 
 // summary is the call as a refusal record shows it.

@@ -167,6 +167,9 @@ func (c Checker) judgeSet(set *Set, read call, shell *analysis, writes []resolve
 	if len(tools.Allow) > 0 && !anyWildcard(tools.Allow, read.kind) {
 		return &verdict{rule: "tools.allow lacks " + read.kind, set: set}
 	}
+	if set.Rules.Background.Deny && (read.background || (shell != nil && shell.startsBackground)) {
+		return &verdict{rule: "background.deny", set: set}
+	}
 	if shell != nil {
 		for _, run := range shell.invocations {
 			if refusal := judgeCommand(set, run); refusal != nil {
