@@ -135,7 +135,7 @@ func TestAReleaseIsConfirmedAfterTheLeaseEnds(t *testing.T) {
 	if err := client.Release(scout); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.ConfirmRelease(scout); err != nil {
+	if err := client.ConfirmRelease(scout, nil); err != nil {
 		t.Fatal(err)
 	}
 	sameJSON(t, recorded.asked["/api/v1/fleet/release"], `{"shipId":"`+scout+`"}`)

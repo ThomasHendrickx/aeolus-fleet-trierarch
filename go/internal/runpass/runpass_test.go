@@ -114,8 +114,10 @@ func (f *aFleet) StartingSecret(shipID string) (string, error) {
 func (f *aFleet) RegisterShip(shipID string, secret string, harness string) (string, error) {
 	return "aeolus_ct_v1_scout", f.call(fmt.Sprintf("register %s %s %s", shipID, secret, harness))
 }
-func (f *aFleet) Release(shipID string) error        { return f.call("release " + shipID) }
-func (f *aFleet) ConfirmRelease(shipID string) error { return f.call("confirm " + shipID) }
+func (f *aFleet) Release(shipID string) error { return f.call("release " + shipID) }
+func (f *aFleet) ConfirmRelease(shipID string, _ *reconciler.ReleaseReport) error {
+	return f.call("confirm " + shipID)
+}
 func (f *aFleet) WriteStatus(shipID string, status string, attempt int, startedAt string) error {
 	return f.call(fmt.Sprintf("status %s %s %d %s", shipID, status, attempt, startedAt))
 }
@@ -356,6 +358,11 @@ func (w *aWorkspace) FoldersUnderRoot() ([]string, error) {
 	folders := append(slices.Collect(maps.Keys(w.made)), w.under...)
 	slices.Sort(folders)
 	return folders, nil
+}
+
+func (w *aWorkspace) ReleaseReport(_ context.Context, _ reconciler.Entry) reconciler.ReleaseReport {
+	repositories := []reconciler.ReleasedRepository{}
+	return reconciler.ReleaseReport{State: "listed", Repositories: repositories}
 }
 
 func (w *aWorkspace) RemoveWorktree(folder string) error {

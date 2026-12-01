@@ -28,7 +28,7 @@ import (
 )
 
 // MinimumCoreVersion is the oldest core the trierarch runs against (decision 0049, docs/compatibility.md).
-const MinimumCoreVersion = "0.48.0"
+const MinimumCoreVersion = "0.51.0"
 
 // Harness is what the trierarch registers its own ship with.
 const Harness = "aeolus-trierarch"
@@ -229,8 +229,12 @@ func (c Client) Release(shipID string) error {
 }
 
 // ConfirmRelease confirms a removed request is ended here: the request goes.
-func (c Client) ConfirmRelease(shipID string) error {
-	return call(c.URL, request{path: "/fleet/confirmCrewRelease", crewToken: c.CrewToken, body: map[string]string{"shipId": shipID}}, &map[string]any{})
+func (c Client) ConfirmRelease(shipID string, report *reconciler.ReleaseReport) error {
+	body := struct {
+		ShipID        string                    `json:"shipId"`
+		ReleaseReport *reconciler.ReleaseReport `json:"releaseReport,omitempty"`
+	}{shipID, report}
+	return call(c.URL, request{path: "/fleet/confirmCrewRelease", crewToken: c.CrewToken, body: body}, &map[string]any{})
 }
 
 // WriteStatus writes a crew status with its restart attempt and when the session running now started, empty while none runs.
