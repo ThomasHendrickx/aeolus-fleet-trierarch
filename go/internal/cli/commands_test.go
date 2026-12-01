@@ -6,10 +6,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"time"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/config"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/crew"
@@ -73,10 +73,13 @@ func TestRunWaitsTheWholePassIntervalAfterEachPassHoweverLongItTook(t *testing.T
 	waits := []time.Duration{}
 	machine.After = func(wait time.Duration) <-chan time.Time {
 		waits = append(waits, wait)
+		elapsed := make(chan time.Time, 1)
 		if len(waits) == 3 {
+			// The third wait never ends: the stop ends it.
 			close(stop)
+			return elapsed
 		}
-		elapsed := make(chan time.Time)
+		elapsed <- time.Time{}
 		return elapsed
 	}
 	machine.NewPass = func(paths.Paths, crew.File, config.Configuration) (func(ctx context.Context, isKeyCutOff bool) error, error) {
