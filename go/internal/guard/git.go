@@ -326,6 +326,10 @@ func (g *gitCall) readCommand(command string, args []word) {
 				g.act(gitRewriteHistory)
 			}
 		}
+	case "merge", "pull", "cherry-pick", "revert", "am", "commit-tree":
+		// Every command that creates a commit is the commit action, whatever
+		// its options: the guard checks what a command does, not its spelling.
+		g.act(gitCommit)
 	case "rebase", "filter-branch", "filter-repo":
 		g.act(gitRewriteHistory)
 	case "clean", "restore", "stash":
