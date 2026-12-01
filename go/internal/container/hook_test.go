@@ -55,7 +55,11 @@ func TestAHookRunsWithTheShellInAContainerOfItsShipThatSeesOnlyItsSocketsTheCall
 		t.Fatalf("the hook read %q, %v, want the call", read, err)
 	}
 	kept := callsOf(t, calls)
-	run := kept[len(kept)-1]
+	at := slices.IndexFunc(kept, func(call []string) bool { return call[0] == "run" })
+	if at < 0 {
+		t.Fatalf("calls %q, want the hook run", kept)
+	}
+	run := kept[at]
 	want := []string{
 		"run", "--rm", "-i", "--read-only", "--name", "trierarch-" + scout, "--userns=keep-id:uid=1000,gid=1000", "--network", "none",
 		"--volume", sockets + ":" + sockets, "--entrypoint", "/bin/sh", r.Image, "-c", "curl --unix-socket x || exit 2",
@@ -64,7 +68,7 @@ func TestAHookRunsWithTheShellInAContainerOfItsShipThatSeesOnlyItsSocketsTheCall
 		t.Fatalf("the hook ran as %q, want %q", run, want)
 	}
 	// Its ship's socket answers a process of the container named as its session's; a container left of that name is gone first.
-	if !slices.ContainsFunc(kept[:len(kept)-1], func(call []string) bool { return slices.Equal(call, []string{"rm", "--force", "trierarch-" + scout}) }) {
+	if !slices.ContainsFunc(kept[:at], func(call []string) bool { return slices.Equal(call, []string{"rm", "--force", "trierarch-" + scout}) }) {
 		t.Fatalf("calls %q, want the ship's container removed before the hook runs", kept)
 	}
 }
