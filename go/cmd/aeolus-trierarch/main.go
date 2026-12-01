@@ -29,6 +29,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/activity"
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/approval"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/attestation"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/claudecode"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/cli"
@@ -47,6 +49,7 @@ import (
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/keys"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/logfile"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/machineload"
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/mask"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/mcpconfiguration"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/mcpproxy"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/modelproxy"
@@ -718,27 +721,53 @@ func newPass(at paths.Paths, kept crew.File, configuration config.Configuration,
 	opened = shipSockets(at, kept.FleetURL, running)
 	load := &machineload.Reader{Source: machineload.System{WorktreeRoot: root}, Now: time.Now, Log: logLine}
 	saved := state.File{Path: at.State}
-	permissionChannel, err := permissions.Listen(filepath.Join(at.Proxy, permissions.Socket), func(ship, token string) bool { return mcpproxy.AuthorizesPermission(at.Sessions, ship, token) }, permissions.Fleet{URL: kept.FleetURL, Log: logLine, Waits: &permissions.ReportWaits{}, PauseWorkingTime: (sessions.Runtime{Sessions: at.Sessions}).PauseWorkingTime, Questions: &permissions.PluginQuestions{Session: func(ship string) (permissions.QuestionSession, error) {
-		current, err := saved.Load()
-		if err != nil {
-			return permissions.QuestionSession{}, err
-		}
-		entry, ok := current.Entries[ship]
-		if !ok {
-			return permissions.QuestionSession{}, errors.New("permission session is no longer crewed")
-		}
-		harness, ok := harnesses[entry.Harness].(claudecode.Harness)
-		if !ok {
-			return permissions.QuestionSession{}, errors.New("permission session is not Claude Code")
-		}
-		return harness.PermissionSession(entry), nil
-	}}, TokenOf: func(ship string) string {
-		state, err := saved.Load()
-		if err != nil {
-			return ""
-		}
-		return state.Entries[ship].CrewToken
-	}})
+	approvals := &approval.Approvals{
+		Store: approval.Files{Guards: at.Guard},
+		Owners: approval.Whoami{URL: kept.FleetURL, TokenOf: func(ship string) string {
+			state, err := saved.Load()
+			if err != nil {
+				return ""
+			}
+			return state.Entries[ship].CrewToken
+		}},
+		Asker: approval.PluginAsker{Session: func(ship string) (approval.Session, error) {
+			current, err := saved.Load()
+			if err != nil {
+				return approval.Session{}, err
+			}
+			entry, ok := current.Entries[ship]
+			if !ok {
+				return approval.Session{}, errors.New("the ship is no longer crewed")
+			}
+			harness, ok := harnesses[entry.Harness].(interface {
+				ApprovalSession(reconciler.Entry) approval.Session
+			})
+			if !ok {
+				return approval.Session{}, fmt.Errorf("%s asks no approvals", entry.Harness)
+			}
+			return harness.ApprovalSession(entry), nil
+		}},
+		Now:   time.Now,
+		NewID: approval.NewUUID,
+		// Read at each request: what leaves the computer is masked with the credentials held now; a masker that cannot read them shows nothing.
+		Mask: func(text string) string {
+			masker, err := mask.Load(context.Background(), at)
+			if err != nil {
+				logLine(fmt.Sprintf("Approval text not masked, so not shown: %v", err))
+			}
+			return masker.Line(text)
+		},
+		Background: func(read func()) { go read() },
+		Activity: func(ship, kind, tool string, when time.Time) {
+			// The interval the run pass states with the activity it writes.
+			const intervalSeconds = 30
+			if err := client.ReportActivity(intervalSeconds, []fleet.ShipActivity{{ShipID: ship, Activity: activity.Activity{Kind: kind, Tool: tool, At: when}}}); err != nil {
+				logLine(fmt.Sprintf("The %s activity of %s was not reported: %v", kind, ship, err))
+			}
+		},
+		Log: logLine,
+	}
+	permissionChannel, err := permissions.Listen(filepath.Join(at.Proxy, permissions.Socket), func(ship, token string) bool { return mcpproxy.AuthorizesPermission(at.Sessions, ship, token) }, approvals)
 	if err != nil {
 		return nil, fmt.Errorf("open permission channel: %w", err)
 	}
@@ -752,7 +781,6 @@ func newPass(at paths.Paths, kept crew.File, configuration config.Configuration,
 	pass := runpass.Pass{
 		Paths:             at,
 		Seen:              seen.File{Path: filepath.Join(at.Home, "seen.json")},
-		EndPermissions:    func(ship string) { permissionChannel.End(ship, logLine) },
 		Fleet:             client,
 		Sessions:          running,
 		Harnesses:         harnesses,

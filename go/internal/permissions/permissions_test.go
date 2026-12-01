@@ -46,7 +46,7 @@ func TestThePermissionToolIsAnsweredAtOnceWithTheApprovalChecksRefusal(t *testin
 	check := &checker{verdict: approval.Verdict{Reason: approval.ReasonAsked}}
 	_, socket := aChannel(t, check)
 	got := (Client{Socket: socket, Token: "session-token"}).Ask(context.Background(), "scout", aBashRequest)
-	if got.Behavior != "deny" || got.Message != "asked your owner; a yes lets you retry this exact action" || got.UpdatedPermissions != nil {
+	if got.Behavior != "deny" || got.Message != "asked your owner; a yes lets you retry this exact action" {
 		t.Fatalf("decision = %+v, want the check's refusal", got)
 	}
 	if len(check.checked) != 1 || check.checked[0].Harness != "claude-code" || check.checked[0].Tool != "Bash" || string(check.checked[0].Input) != `{"command":"rm -rf build"}` {

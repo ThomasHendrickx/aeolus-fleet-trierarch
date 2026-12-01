@@ -99,12 +99,8 @@ func PathOf(shipID string, server string) string { return Prefix + shipID + "/" 
 type Proxy struct {
 	// Sessions is the sessions folder, where each session keeps its access.
 	Sessions string
-	// PermissionWait serves cancellable permission waits through the private channel.
-	PermissionWait  func(context.Context, string, string, permissions.Request) permissions.Decision
-	PermissionCalls *PermissionCalls
-	PermissionClock permissions.Clock
-	// Permissions hands a permission request to the trierarch over its private channel.
-	Permissions func(context.Context, string, string) permissions.Decision
+	// Permission hands a permission call to the trierarch's approval check over its private channel, and answers its decision at once.
+	Permission func(ctx context.Context, ship string, token string, request permissions.Request) permissions.Decision
 	// Configuration is the MCP configuration the trierarch applied last, read once at each request, so a changed URL, allowlist or credential takes effect on the next call; false when none is applied.
 	Configuration func() (mcpconfiguration.Configuration, bool)
 }
@@ -499,18 +495,11 @@ func (p Proxy) permission(w http.ResponseWriter, r *http.Request, ship, token st
 			Name            string          `json:"name"`
 			ProtocolVersion string          `json:"protocolVersion"`
 			Arguments       json.RawMessage `json:"arguments"`
-			RequestID       json.RawMessage `json:"requestId"`
-			Meta            struct {
-				ProgressToken json.RawMessage `json:"progressToken"`
-			} `json:"_meta"`
 		} `json:"params"`
 	}
 	if json.NewDecoder(io.LimitReader(r.Body, requestRead)).Decode(&message) != nil {
 		writeJSON(w, http.StatusOK, errorAnswer(nil, invalidRequest, "invalid permission request"))
 		return
-	}
-	if message.Method == "notifications/cancelled" {
-		p.PermissionCalls.cancel(permissionKey(ship, token, message.Params.RequestID))
 	}
 	if len(message.ID) == 0 {
 		w.WriteHeader(http.StatusAccepted)
@@ -527,13 +516,10 @@ func (p Proxy) permission(w http.ResponseWriter, r *http.Request, ship, token st
 			writeJSON(w, http.StatusOK, errorAnswer(message.ID, invalidParams, "unknown permission tool"))
 			return
 		}
-		if p.PermissionWait != nil {
-			p.waitPermission(w, r, ship, token, message.ID, message.Params.Arguments, message.Params.Meta.ProgressToken)
-			return
-		}
-		decision := permissions.Decision{Behavior: "deny", Message: "could not read this ship's owner: nobody is asked"}
-		if p.Permissions != nil {
-			decision = p.Permissions(r.Context(), ship, token)
+		decision := permissions.Decision{Behavior: "deny", Message: "the approval check could not be reached: nobody is asked"}
+		var request permissions.Request
+		if p.Permission != nil && json.Unmarshal(message.Params.Arguments, &request) == nil {
+			decision = p.Permission(r.Context(), ship, token, request)
 		}
 		text, _ := json.Marshal(decision)
 		result = map[string]any{"content": []any{map[string]string{"type": "text", "text": string(text)}}}
