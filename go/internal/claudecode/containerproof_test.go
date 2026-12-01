@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -84,11 +85,11 @@ func TestInContainersTheGuardProofRunsItsSessionInAContainerOfItsScratchShipItsH
 		t.Fatalf("proof = %v, want it to fail on a session that made no calls", err)
 	}
 	entry := proofContainer.entry
-	// Its ship's folder in the place of ships, which the runtime mounts from and whose socket paths fit.
-	if entry.ShipID != proofShipID || entry.ShipFolder != filepath.Join(ships, proofShipID) || entry.Folder != filepath.Join(entry.ShipFolder, "repositories") {
+	// A scratch ship of its own, its folder in the place of ships, which the runtime mounts from and whose socket paths fit.
+	if !regexp.MustCompile(`^shp_[0-7][0-9a-hjkmnp-tv-z]{25}$`).MatchString(entry.ShipID) || entry.ShipFolder != filepath.Join(ships, entry.ShipID) || entry.Folder != filepath.Join(entry.ShipFolder, "repositories") {
 		t.Fatalf("the proof ran for %+v, want its scratch ship in its ship's folder in the place of ships", entry)
 	}
-	if kept, ok := proofContainer.crewed.Entries[proofShipID]; !ok || kept.Folder != entry.Folder {
+	if kept, ok := proofContainer.crewed.Entries[entry.ShipID]; !ok || kept.Folder != entry.Folder {
 		t.Fatalf("the scratch home crewed %+v, want the proof ship in its folder, for the guard's boundary", proofContainer.crewed.Entries)
 	}
 	if proofContainer.rules == nil || !proofContainer.rules.HasSets {
@@ -115,7 +116,7 @@ func TestInContainersTheGuardProofRunsItsSessionInAContainerOfItsScratchShipItsH
 			t.Fatalf("env %s = %q, want %q", name, proofContainer.env[name], want)
 		}
 	}
-	for _, scratch := range []string{proofContainer.at.Home, entry.ShipFolder} {
+	for _, scratch := range []string{proofContainer.at.Home, entry.ShipFolder, entry.ShipFolder + ".guard-proof"} {
 		if _, err := os.Stat(scratch); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("the scratch %s is left: %v", scratch, err)
 		}

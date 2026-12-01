@@ -3,6 +3,7 @@ package claudecode
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/guard"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/guardfile"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/paths"
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/prooflock"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/reconciler"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/state"
 )
@@ -37,10 +39,32 @@ const (
 	proofShipID = "shp_01m6jyczpnpp5c0vxh54c966cy"
 	// proofModel is the model the session asks for; the scripted model answers any.
 	proofModel = "claude-sonnet-4-6"
-	proofRules = `{"fleetId":"flt_01m3tb1zgr5h2ffee12xnch8sv","pluginShipId":"shp_01m6jyczpnpp5c0vxh54c966cz","shipId":"` + proofShipID + `","settingsVersion":1,"sets":[{"name":"claude-code-guard-proof","repository":"aeolus/guard","commit":"abcdef1234","file":"claude-code-guard-proof.yaml","floor":false,"rules":{"commands":{"deny":[{"command":"touch"}]},"tools":{"deny":["file-write","file-read","web","agent","mcp:guard_probe/check"]}}}]}`
 	// proofTimeout is the longest the proof's session may take.
 	proofTimeout = 2 * ProbeTimeout
 )
+
+// proofRules are the rules of the scratch ship: a set that denies one command and each tool kind.
+func proofRules(shipID string) string {
+	return `{"fleetId":"flt_01m3tb1zgr5h2ffee12xnch8sv","pluginShipId":"shp_01m6jyczpnpp5c0vxh54c966cz","shipId":"` + shipID + `","settingsVersion":1,"sets":[{"name":"claude-code-guard-proof","repository":"aeolus/guard","commit":"abcdef1234","file":"claude-code-guard-proof.yaml","floor":false,"rules":{"commands":{"deny":[{"command":"touch"}]},"tools":{"deny":["file-write","file-read","web","agent","mcp:guard_probe/check"]}}}]}`
+}
+
+// shipIDAlphabet is the alphabet of a ship id's characters after its first.
+const shipIDAlphabet = "0123456789abcdefghjkmnpqrstvwxyz"
+
+// scratchShipID is a new ship id for a proof's scratch ship in the place of ships, of the length every ship id has, so its socket path
+// fits: each proof its own, its folder and its container's name too.
+func scratchShipID() (string, error) {
+	random := make([]byte, 26)
+	if _, err := rand.Read(random); err != nil {
+		return "", err
+	}
+	id := []byte("shp_")
+	id = append(id, '0'+random[0]%8)
+	for _, b := range random[1:] {
+		id = append(id, shipIDAlphabet[int(b)%len(shipIDAlphabet)])
+	}
+	return string(id), nil
+}
 
 // GuardProof proves the guard with the installed Claude Code, or in containers with the session image's.
 type GuardProof struct {
@@ -51,7 +75,7 @@ type GuardProof struct {
 	// InContainer runs the proof's session in a container of the session image, when sessions run in containers; nil on the host.
 	InContainer ProofContainer
 	// Ships is the place of ships, where the proof's ship folder is made in containers: the runtime mounts from it, and its socket
-	// paths fit.
+	// paths fit. Each proof's scratch ship is its own there, its folder held by the proof's lock while it runs.
 	Ships string
 }
 
@@ -124,7 +148,7 @@ func (p GuardProof) Run(ctx context.Context, claude string) error {
 	at := paths.Of(root, "")
 	folder := filepath.Join(at.Ships, proofShipID, "repositories")
 	configDir := filepath.Join(root, ".claude")
-	if err := keepProofShip(ctx, at, proofEntry(folder), configDir); err != nil {
+	if err := keepProofShip(ctx, at, proofEntry(proofShipID, folder), configDir); err != nil {
 		return proofFailure{cause: "the guard proof could not keep its scratch ship", err: err}
 	}
 	settings, err := (Harness{Program: p.Program, Guards: at.Guard}).writeGuardSettings(proofShipID, nil)
@@ -164,17 +188,23 @@ func (p GuardProof) runInContainer(ctx context.Context) error {
 		return proofFailure{cause: "the guard proof could not make its scratch folder", err: err}
 	}
 	defer os.RemoveAll(root)
-	shipFolder := filepath.Join(p.Ships, proofShipID)
-	if err := os.RemoveAll(shipFolder); err != nil {
+	shipID, err := scratchShipID()
+	if err != nil {
 		return proofFailure{cause: "the guard proof could not make its scratch folder", err: err}
 	}
+	shipFolder := filepath.Join(p.Ships, shipID)
+	release, err := prooflock.Hold(shipFolder)
+	if err != nil {
+		return proofFailure{cause: "the guard proof could not make its scratch folder", err: err}
+	}
+	defer release()
 	defer os.RemoveAll(shipFolder)
 	at := paths.Of(root, "")
-	entry := proofEntry(filepath.Join(shipFolder, "repositories"))
-	if err := keepProofShip(ctx, at, entry, filepath.Join(paths.ShipHome("", proofShipID, shipFolder), ".claude")); err != nil {
+	entry := proofEntry(shipID, filepath.Join(shipFolder, "repositories"))
+	if err := keepProofShip(ctx, at, entry, filepath.Join(paths.ShipHome("", shipID, shipFolder), ".claude")); err != nil {
 		return proofFailure{cause: "the guard proof could not keep its scratch ship", err: err}
 	}
-	settings, err := GuardSettings(ContainerGuardCommand(filepath.Join(paths.ShipSockets("", proofShipID, shipFolder), paths.SocketFile)), nil)
+	settings, err := GuardSettings(ContainerGuardCommand(filepath.Join(paths.ShipSockets("", shipID, shipFolder), paths.SocketFile)), nil)
 	if err != nil {
 		return proofFailure{cause: "the guard proof could not write its guard settings", err: err}
 	}
@@ -204,7 +234,7 @@ func (p GuardProof) runInContainer(ctx context.Context) error {
 	if code != 0 {
 		return proofFailure{cause: fmt.Sprintf("claude code exited with status %d", code)}
 	}
-	refusals, err := (guardfile.Refusals{Guards: at.Guard, ShipID: proofShipID}).Read(ctx)
+	refusals, err := (guardfile.Refusals{Guards: at.Guard, ShipID: shipID}).Read(ctx)
 	if err != nil {
 		return proofFailure{cause: "the guard proof could not read its refusals", err: err}
 	}
@@ -212,8 +242,8 @@ func (p GuardProof) runInContainer(ctx context.Context) error {
 }
 
 // proofEntry is the scratch ship crewed in the folder, in its ship's folder.
-func proofEntry(folder string) reconciler.Entry {
-	return reconciler.Entry{ShipID: proofShipID, SettingsVersion: 1, Harness: "claude-code", State: "running", Folder: folder, ShipFolder: filepath.Dir(folder)}
+func proofEntry(shipID string, folder string) reconciler.Entry {
+	return reconciler.Entry{ShipID: shipID, SettingsVersion: 1, Harness: "claude-code", State: "running", Folder: folder, ShipFolder: filepath.Dir(folder)}
 }
 
 // keepProofShip crews the scratch ship in its folder, keeps its rules, and gives Claude Code a home that needs no onboarding.
@@ -227,11 +257,11 @@ func keepProofShip(ctx context.Context, at paths.Paths, entry reconciler.Entry, 
 		return err
 	}
 	crewed := reconciler.Empty()
-	crewed.Entries[proofShipID] = entry
+	crewed.Entries[entry.ShipID] = entry
 	if err := (state.File{Path: at.State}).Save(crewed); err != nil {
 		return err
 	}
-	return (guardfile.Store{Guards: at.Guard}).Write(ctx, proofShipID, []byte(proofRules))
+	return (guardfile.Store{Guards: at.Guard}).Write(ctx, entry.ShipID, []byte(proofRules(entry.ShipID)))
 }
 
 // verifyProof is whether every refused call was refused by its rule, kept as a refusal and shown to the session, none of them ran,
