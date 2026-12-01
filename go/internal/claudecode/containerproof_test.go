@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/guard"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/guardfile"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/paths"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/reconciler"
@@ -159,5 +160,29 @@ func TestInContainersAGuardProofWhoseContainerFailsFailsWithItsCause(t *testing.
 				t.Fatalf("proof cause = %q, want %q", got, example.want)
 			}
 		})
+	}
+}
+
+// D10 in containers: a rule-bearing assignment starts, as after an upgrade to a trierarch of another session image, only on a proof
+// kept for the session image.
+func TestInAContainerASessionWhoseRulesCarryASetStartsOnlyOnAProofOfTheSessionImage(t *testing.T) {
+	harness, running, _ := aContainerGuardedHarness(t)
+	harness.GuardVersion = func(context.Context) string { return "" }
+
+	err := harness.Launch(anEntry(t), true, "launch-1")
+
+	var disabled *guard.DisabledError
+	if !errors.As(err, &disabled) || disabled.Error() != "guard disabled: Claude Code version has no proof" || len(running.started) != 0 {
+		t.Fatalf("Launch = %v, started %d, want no proof and nothing started", err, len(running.started))
+	}
+}
+
+func TestInAContainerASessionWithoutARuleSetStartsWithoutAProof(t *testing.T) {
+	harness, running, _ := aContainerGuardedHarness(t)
+	harness.GuardVersion = func(context.Context) string { return "" }
+	withKeptRules(t, harness, noRuleSet)
+
+	if err := harness.Launch(anEntry(t), true, "launch-1"); err != nil || len(running.started) != 1 {
+		t.Fatalf("Launch = %v, started %d, want it started", err, len(running.started))
 	}
 }

@@ -377,6 +377,8 @@ func aContainerGuardedHarness(t *testing.T) (Harness, *aRuntime, string) {
 	sockets := "/run/aeolus/o'brien sockets"
 	harness = guarding.WithContainerGuard(sockets)
 	harness.Runtime = aContainerRuntime{aRuntime: running, homes: harness.Homes, temp: t.TempDir(), hooks: &aContainerHook{answer: refusingHook}}
+	// Detection proved the guard in the session image.
+	harness.GuardVersion = func(context.Context) string { return "2.1.293" }
 	withKeptRules(t, harness, aRuleSet)
 	return harness, running, sockets
 }
