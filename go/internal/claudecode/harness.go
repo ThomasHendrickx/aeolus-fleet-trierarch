@@ -77,6 +77,8 @@ type Harness struct {
 	Guards string
 	// Config is the trierarch's configuration file as it runs, which guard check protects; empty for the default one.
 	Config string
+	// GuardVersion is the installed version whose guard detection proved on this computer, "" when none; none when nil.
+	GuardVersion func(context.Context) string
 	// RunHook runs a hook command with the call on its stdin, as Claude Code runs it, and answers its stderr and exit code; the shell
 	// when nil.
 	RunHook func(ctx context.Context, command string, call []byte) (stderr string, exitCode int)

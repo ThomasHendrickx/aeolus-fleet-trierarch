@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/config"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/detection"
 )
 
@@ -93,13 +94,13 @@ func TestClaudeCodeWithoutAGuardProofConfiguredIsDetectedWithoutOne(t *testing.T
 	}
 }
 
-func TestClaudeCodeNeedsDetectionWhenItsGuardProofIsMissingOrOfAnotherTrierarch(t *testing.T) {
+func TestAStartDetectsClaudeCodeAgainOnlyWhenItsGuardProofIsOfAnotherTrierarch(t *testing.T) {
 	for _, example := range []struct {
 		name, program, proof string
 		want                 bool
 	}{
 		{name: "no guard proof configured"},
-		{name: "no proof", program: "/trierarch", want: true},
+		{name: "no proof, as when it failed", program: "/trierarch"},
 		{name: "another trierarch's proof", program: "/trierarch", proof: "0.46.0", want: true},
 		{name: "this trierarch's proof", program: "/trierarch", proof: proofTrierarch},
 	} {
@@ -123,7 +124,7 @@ func TestTheGuardVersionIsTheInstalledClaudeCodeOnlyWhileDetectionProvedItWithTh
 	} {
 		t.Run(example.name, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "detected.json")
-			if err := (detection.File{Path: file}).Save(detection.Detected{"claude-code": {Version: example.detected, GuardProof: example.proof}}); err != nil {
+			if err := (detection.File{Path: file}).Save(detection.Detected{"claude-code": {Version: example.detected, DetectedAt: detection.Timestamp(detectedNow), Options: map[string]config.Option{}, GuardProof: example.proof}}); err != nil {
 				t.Fatal(err)
 			}
 			detector := aClaudeCode().detector()

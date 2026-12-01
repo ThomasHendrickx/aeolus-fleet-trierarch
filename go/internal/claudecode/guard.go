@@ -139,6 +139,17 @@ func (h Harness) isInContainers() bool { return h.Homes != "" }
 // container, only a request with a rule set does (containerIsGuarded).
 func (h Harness) IsGuarded() bool { return !h.isInContainers() || h.guardSockets != "" }
 
+// HasGuardProof is whether the trierarch reports Claude Code in guardedHarnesses (guard design 7.3): its sessions start guarded on the
+// host and detection proved the guard of its installed version. In containers it is not reported yet (#631).
+func (h Harness) HasGuardProof() bool {
+	if h.isInContainers() || h.GuardVersion == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), quickTimeout)
+	defer cancel()
+	return h.GuardVersion(ctx) != ""
+}
+
 // NeedsGuardRules is whether a session waits for its rules before it starts: in a container, where they say whether it starts guarded.
 func (h Harness) NeedsGuardRules() bool { return h.isInContainers() }
 
