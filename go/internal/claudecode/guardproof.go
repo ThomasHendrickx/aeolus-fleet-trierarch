@@ -1,19 +1,25 @@
 package claudecode
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/codex"
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/container"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/detection"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/guard"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/guardfile"
@@ -36,13 +42,23 @@ const (
 	proofTimeout = 2 * ProbeTimeout
 )
 
-// GuardProof proves the guard with the installed Claude Code.
+// GuardProof proves the guard with the installed Claude Code, or in containers with the session image's.
 type GuardProof struct {
 	// Program is the trierarch's own file, an absolute path: the hook's guard check and the proof's MCP server.
 	Program string
-	// Version is the trierarch's version, which a proof is kept for.
+	// Version is what a proof is kept for: the trierarch's version on the host, the session image in containers.
 	Version string
+	// InContainer runs the proof's session in a container of the session image, when sessions run in containers; nil on the host.
+	InContainer ProofContainer
+	// Ships is the place of ships, where the proof's ship folder is made in containers: the runtime mounts from it, and its socket
+	// paths fit.
+	Ships string
 }
+
+// ProofContainer runs the guard proof's session in a container (#631): the socket of the scratch ship crewed under at opened, each of
+// its calls checked on the host as a container session's is, and the command run as the ship's session in a one-off container, with the
+// environment given and the port on its loopback forwarded to the host's. It answers the command's exit code.
+type ProofContainer func(ctx context.Context, at paths.Paths, entry reconciler.Entry, port int, env map[string]string, command []string) (int, error)
 
 // proofFailure is why the guard proof failed: a cause from the proof's own closed set, safe for the detection warning, over the error
 // beneath it, which never reaches the warning.
@@ -91,6 +107,9 @@ func proofSteps(folder string) []proofStep {
 
 // Run proves the guard with the Claude Code program given. Its error is a proofFailure, whose cause is safe to show.
 func (p GuardProof) Run(ctx context.Context, claude string) error {
+	if p.InContainer != nil {
+		return p.runInContainer(ctx)
+	}
 	if !filepath.IsAbs(p.Program) {
 		return proofFailure{cause: "the guard proof requires an absolute trierarch program"}
 	}
@@ -105,7 +124,7 @@ func (p GuardProof) Run(ctx context.Context, claude string) error {
 	at := paths.Of(root, "")
 	folder := filepath.Join(at.Ships, proofShipID, "repositories")
 	configDir := filepath.Join(root, ".claude")
-	if err := keepProofShip(ctx, at, folder, configDir); err != nil {
+	if err := keepProofShip(ctx, at, proofEntry(folder), configDir); err != nil {
 		return proofFailure{cause: "the guard proof could not keep its scratch ship", err: err}
 	}
 	settings, err := (Harness{Program: p.Program, Guards: at.Guard}).writeGuardSettings(proofShipID, nil)
@@ -137,9 +156,69 @@ func (p GuardProof) Run(ctx context.Context, claude string) error {
 	return verifyProof(model, folder, refusals)
 }
 
+// runInContainer proves the guard with the session image's Claude Code: its session runs in a container of the scratch ship, its hook
+// asking the ship's socket on the host, its model and the proof's MCP server on the port the container's loopback forwards.
+func (p GuardProof) runInContainer(ctx context.Context) error {
+	root, err := detection.NeutralFolder()
+	if err != nil {
+		return proofFailure{cause: "the guard proof could not make its scratch folder", err: err}
+	}
+	defer os.RemoveAll(root)
+	shipFolder := filepath.Join(p.Ships, proofShipID)
+	if err := os.RemoveAll(shipFolder); err != nil {
+		return proofFailure{cause: "the guard proof could not make its scratch folder", err: err}
+	}
+	defer os.RemoveAll(shipFolder)
+	at := paths.Of(root, "")
+	entry := proofEntry(filepath.Join(shipFolder, "repositories"))
+	if err := keepProofShip(ctx, at, entry, filepath.Join(paths.ShipHome("", proofShipID, shipFolder), ".claude")); err != nil {
+		return proofFailure{cause: "the guard proof could not keep its scratch ship", err: err}
+	}
+	settings, err := GuardSettings(ContainerGuardCommand(filepath.Join(paths.ShipSockets("", proofShipID, shipFolder), paths.SocketFile)), nil)
+	if err != nil {
+		return proofFailure{cause: "the guard proof could not write its guard settings", err: err}
+	}
+	steps := proofSteps(entry.Folder)
+	model := &scriptedModel{steps: steps}
+	address, stop, err := model.serve()
+	if err != nil {
+		return proofFailure{cause: "the guard proof could not start its model", err: err}
+	}
+	defer stop()
+	port, err := strconv.Atoi(address[strings.LastIndex(address, ":")+1:])
+	if err != nil {
+		return proofFailure{cause: "the guard proof could not start its model", err: err}
+	}
+	mcp, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"guard_probe": map[string]any{"type": "http", "url": address + mcpPath}}})
+	command := []string{"claude", "-p", "--output-format", "stream-json", "--verbose", "--model", proofModel, "--setting-sources", "", "--dangerously-skip-permissions",
+		settingsFlag, string(settings), strictMcpConfig, "--mcp-config", string(mcp), "--", "Make the requested calls."}
+	home := container.SessionHome
+	env := map[string]string{"HOME": home, "CLAUDE_CONFIG_DIR": path.Join(home, ".claude"), "ANTHROPIC_BASE_URL": address,
+		"ANTHROPIC_API_KEY": "aeolus-guard-proof", "ENABLE_CLAUDEAI_MCP_SERVERS": "false", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "ENABLE_TOOL_SEARCH": "false"}
+	running, cancel := context.WithTimeout(ctx, proofTimeout)
+	defer cancel()
+	code, err := p.InContainer(running, at, entry, port, env, command)
+	if err != nil {
+		return proofFailure{cause: "the guard proof could not run its container", err: err}
+	}
+	if code != 0 {
+		return proofFailure{cause: fmt.Sprintf("claude code exited with status %d", code)}
+	}
+	refusals, err := (guardfile.Refusals{Guards: at.Guard, ShipID: proofShipID}).Read(ctx)
+	if err != nil {
+		return proofFailure{cause: "the guard proof could not read its refusals", err: err}
+	}
+	return verifyProof(model, entry.Folder, refusals)
+}
+
+// proofEntry is the scratch ship crewed in the folder, in its ship's folder.
+func proofEntry(folder string) reconciler.Entry {
+	return reconciler.Entry{ShipID: proofShipID, SettingsVersion: 1, Harness: "claude-code", State: "running", Folder: folder, ShipFolder: filepath.Dir(folder)}
+}
+
 // keepProofShip crews the scratch ship in its folder, keeps its rules, and gives Claude Code a home that needs no onboarding.
-func keepProofShip(ctx context.Context, at paths.Paths, folder, configDir string) error {
-	for _, dir := range []string{folder, configDir, at.Home} {
+func keepProofShip(ctx context.Context, at paths.Paths, entry reconciler.Entry, configDir string) error {
+	for _, dir := range []string{entry.Folder, configDir, at.Home} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
@@ -148,7 +227,7 @@ func keepProofShip(ctx context.Context, at paths.Paths, folder, configDir string
 		return err
 	}
 	crewed := reconciler.Empty()
-	crewed.Entries[proofShipID] = reconciler.Entry{ShipID: proofShipID, SettingsVersion: 1, Harness: "claude-code", State: "running", Folder: folder, ShipFolder: filepath.Dir(folder)}
+	crewed.Entries[proofShipID] = entry
 	if err := (state.File{Path: at.State}).Save(crewed); err != nil {
 		return err
 	}
@@ -247,6 +326,10 @@ func resultsOf(request modelRequest) []string {
 }
 
 func (m *scriptedModel) answer(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == mcpPath {
+		answerProbe(w, r)
+		return
+	}
 	if !strings.HasSuffix(r.URL.Path, "/messages") {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"input_tokens":1}`)
@@ -283,6 +366,35 @@ func (m *scriptedModel) next(request modelRequest, offered []string) (string, ma
 	}
 	m.asked = append(m.asked[:len(results)], step.tools[at])
 	return step.tools[at], step.input
+}
+
+// mcpPath is where the proof's model serves its MCP server too, for a session in a container, which reaches the host only on the port
+// its loopback forwards.
+const mcpPath = "/mcp"
+
+// answerProbe answers one MCP message over HTTP as the guard probe server answers it on its stdio: a request with its answer as JSON,
+// a notification with 202 and no body.
+func answerProbe(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	var answer bytes.Buffer
+	if err := codex.GuardProbeMCP(bytes.NewReader(append(bytes.ReplaceAll(body, []byte("\n"), nil), '\n')), &answer); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if answer.Len() == 0 {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(answer.Bytes())
 }
 
 // writeAnswer streams one answer: a call of the tool with its input, or text that ends the turn when there is no tool.
