@@ -171,8 +171,10 @@ func (f *fixture) over(store Store) *Approvals {
 		},
 		Mask:       func(text string) string { return text },
 		Background: func(read func()) { read() },
-		Activity:   func(_ string, kind, tool string, _ time.Time) { f.activities = append(f.activities, activityReport{kind, tool}) },
-		Log:        func(string) {},
+		Activity: func(_ string, kind, tool string, _ time.Time) {
+			f.activities = append(f.activities, activityReport{kind, tool})
+		},
+		Log: func(string) {},
 	}
 }
 
