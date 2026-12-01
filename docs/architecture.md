@@ -241,7 +241,8 @@ and its whole, unmasked input, compared whatever the input's key order) it
 answers, in this order:
 
 1. A grant for the exact call allows; a once-grant is used up.
-2. With `argo` as the owner chain's root, as the last `whoami` the trierarch
+2. With the owner chain's root not read yet: `the approvals of this ship could not be read: nobody is asked`,
+   and `whoami` is read in the background. With `argo` as the owner chain's root, as the last `whoami` the trierarch
    read stored it: `no person at the root of this ship's owner chain: nobody is asked`,
    recorded `not-asked`. The refusal reads `whoami` again in the background, so
    a root turned `person` lets the next retry be asked.
@@ -254,9 +255,13 @@ be told and its last 20 outcomes) live in `approvals/approvals.json` in its
 guard folder: outside the worktree, kept across restarts, and protected as the
 guard's own state is. Nothing expires by time.
 
-Each pass, before any hand-over, the trierarch runs each running ship's
-approvals. It reads `whoami` (core 0.50.0: `ownerKind`, `ownerRoot`) before
-each send: with `argo` at the root the request ends `not-asked`; otherwise it
+The trierarch reads the owner root before a session starts. Each pass, before
+any hand-over, it runs each running ship's approvals: it reads `whoami` (core
+0.50.0: `ownerKind`, `ownerRoot`) at its first run after a start and at every
+run while a request is open, since it sees no owner change of an ancestor. With
+`argo` at the root every open request ends `not-asked`, its question withdrawn
+when it may have reached the owner; a request sent to a former owner is
+withdrawn there and asked of the current owner afresh; otherwise it
 asks the direct owner `whoami` names with `aeolus-ask.sh ask`, under the
 request's own uuid and with its `approval` field (the ship, the action with its
 known credentials masked and cut at 4 KB, why from the handed task, the
@@ -276,7 +281,10 @@ person owner's answer is a person's, a bare agent or app answer is that
 owner's, and a relayed one names a person or a ship its chain lists after the
 owner. An answer from the former owner is not counted: its question is
 withdrawn and the current owner asked afresh. `whoami` not answering leaves the
-answer in the store, uncounted. Option 1 makes a once-grant, option 2 a session
+answer in the store, uncounted: the run reads no answer until it does, and
+`aeolus-push.sh hand` never hands over an answer to an approval question the
+plugin keeps (asked with `--approval`, not withdrawn) until `approval-finish`
+leaves it for ordinary hand-over. Option 1 makes a once-grant, option 2 a session
 grant, option 3 or a note alone denies.
 
 The session is told the outcome in one line through `aeolus-push.sh tell`,
@@ -287,8 +295,12 @@ action.` (or `for this session`), `Your owner denied: <action>. <note>`, or
 Each send and each counted answer is the session's `asked` or `answered`
 activity with the tool's name, and every running crew status states
 `approvals`: the open count and the last 20 outcomes. When the ship is
-released, its request given back or no longer assigned here, every open request
-is withdrawn and every grant removed, while its identity still holds; a session
-restart keeps them.
+released or its request given back, every question that may have reached the
+owner is withdrawn, a send whose answer was lost too, and every grant removed,
+while its identity still holds; a withdrawal that fails keeps its request and
+the lease, and the next pass tries again. When the ship is retired, released
+elsewhere or no longer assigned here, its crew token can no longer withdraw:
+what it can is withdrawn and every request and grant removed. A session restart
+keeps them.
 
 `internal/ended` atomically keeps the last end beside `ships/`. The pass captures it while the exited hold's token files remain, using the same masked lines as `shipview`. A failure is logged without blocking restart. The reader includes the kept end even after the hold files are gone; a malformed or unreadable end leaves the remaining facts available.
