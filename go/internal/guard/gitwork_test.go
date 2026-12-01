@@ -1,0 +1,127 @@
+package guard
+
+import "testing"
+
+const (
+	commitDenied      = "Refused by the guard: git.deny commit, in rules @ abcdef1."
+	discardWorkDenied = "Refused by the guard: git.deny discard-work, in rules @ abcdef1."
+)
+
+func TestEveryGitCommitIsTheCommitAction(t *testing.T) {
+	runBypasses(t, `{"git":{"deny":["commit"]}}`, []bypass{
+		{"a commit", "git commit -m x", commitDenied},
+		{"a commit of every change", "git commit -am x", commitDenied},
+		{"an empty commit", "git commit --allow-empty -m x", commitDenied},
+		{"an amend", "git commit --amend --no-edit", commitDenied},
+		{"a commit with its message from a variable", `git commit -m "$MSG"`, commitDenied},
+		{"a commit in another repository", "git -C ../other commit -m x", commitDenied},
+		{"a commit by git's full path", "/usr/bin/git commit -m x", commitDenied},
+	})
+}
+
+func TestEachDiscardWorkFormIsTheDiscardWorkAction(t *testing.T) {
+	runBypasses(t, `{"git":{"deny":["discard-work"]}}`, []bypass{
+		{"clean", "git clean -fd", discardWorkDenied},
+		{"clean as a dry run", "git clean -n", discardWorkDenied},
+		{"restore", "git restore a.txt", discardWorkDenied},
+		{"restore of the index", "git restore --staged a.txt", discardWorkDenied},
+		{"stash", "git stash", discardWorkDenied},
+		{"stash push", "git stash push -m x", discardWorkDenied},
+		{"stash pop", "git stash pop", discardWorkDenied},
+		{"stash drop", "git stash drop", discardWorkDenied},
+		{"checkout --", "git checkout -- a.txt", discardWorkDenied},
+		{"checkout of a commit's path", "git checkout HEAD~1 -- a.txt", discardWorkDenied},
+		{"reset", "git reset", discardWorkDenied},
+		{"reset of a path", "git reset HEAD a.txt", discardWorkDenied},
+		{"reset --soft", "git reset --soft HEAD~1", discardWorkDenied},
+		{"reset --mixed", "git reset --mixed HEAD~1", discardWorkDenied},
+		{"reset --hard", "git reset --hard HEAD~1", discardWorkDenied},
+	})
+}
+
+// The forms below are not named by guard amendment 7.1: they discard work as
+// its checkout -- does, without the --. Built provisionally, as the pick of
+// the question to the owner on checkout and switch forms without --.
+func TestACheckoutOrSwitchThatDiscardsWorkWithoutDashesIsDiscardWork(t *testing.T) {
+	runBypasses(t, `{"git":{"deny":["discard-work"]}}`, []bypass{
+		{"checkout of a commit's path without --", "git checkout HEAD a.txt", discardWorkDenied},
+		{"checkout of the whole tree", "git checkout .", discardWorkDenied},
+		{"checkout -f", "git checkout -f main", discardWorkDenied},
+		{"checkout --force", "git checkout --force main", discardWorkDenied},
+		{"checkout -p", "git checkout -p", discardWorkDenied},
+		{"checkout --pathspec-from-file", "git checkout --pathspec-from-file=paths.txt", discardWorkDenied},
+		{"switch -f", "git switch -f main", discardWorkDenied},
+		{"switch --discard-changes", "git switch --discard-changes main", discardWorkDenied},
+	})
+}
+
+func TestAGitCommandThatNeitherCommitsNorDiscardsWorkRuns(t *testing.T) {
+	for _, command := range []string{
+		"git status",
+		"git add a.txt",
+		"git diff",
+		"git log --oneline -5",
+		"git checkout main",
+		"git checkout -b topic origin/main",
+		"git checkout -B topic",
+		"git switch main",
+		"git switch -c topic",
+		"git commit-tree 4b825dc -m x",
+	} {
+		t.Run(command, func(t *testing.T) {
+			checker, _ := aChecker(aSet("rules", "abcdef1", `{"git":{"deny":["commit","discard-work"]}}`))
+			allowed(t, checker, aShellCall(command))
+		})
+	}
+}
+
+func TestTheBypassesOfCommitAreClosed(t *testing.T) {
+	runBypasses(t, `{"git":{"deny":["commit"]}}`, []bypass{
+		{"sh -c", `sh -c 'git commit -m x'`, commitDenied},
+		{"bash -c nested in sh -c", `sh -c "bash -c 'git commit -m x'"`, commitDenied},
+		{"sh -c built at run time", `sh -c "$X"`, `Refused by the guard: unresolvable: sh -c of "$X".`},
+		{"eval", "eval git commit -m x", commitDenied},
+		{"eval built at run time", `eval "$X"`, `Refused by the guard: unresolvable: eval of "$X".`},
+		{"the subcommand from a variable", `git "$SUB" -m x`, `Refused by the guard: unresolvable: git subcommand "$SUB".`},
+		{"git from a variable", `$GIT commit -m x`, "Refused by the guard: unresolvable: command name $GIT."},
+		{"a flag from a variable", "git commit $FLAGS", "Refused by the guard: unresolvable: argument $FLAGS of git commit."},
+		{"a shell alias", "alias c='git commit -m x'; c", commitDenied},
+		{"a shell function", "c() { git commit -m x; }; c", commitDenied},
+		{"a git alias", "git -c alias.ci=commit ci -m x", commitDenied},
+		{"a git shell alias", "git -c 'alias.ci=!git commit -m x' ci", commitDenied},
+		{"a git alias from the environment", "git --config-env=alias.ci=CI ci -m x", "Refused by the guard: unresolvable: git alias ci from the environment."},
+		{"a git alias in GIT_CONFIG_PARAMETERS", `GIT_CONFIG_PARAMETERS="'alias.ci'='commit'" git ci -m x`, `Refused by the guard: unresolvable: GIT_CONFIG_PARAMETERS="'alias.ci'='commit'" for git.`},
+		{"a git alias in GIT_CONFIG_KEY", "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.ci GIT_CONFIG_VALUE_0=commit git ci -m x", "Refused by the guard: unresolvable: GIT_CONFIG_KEY_0=alias.ci for git."},
+		{"a git alias the guard cannot read", "git ci -m x", "Refused by the guard: unresolvable: git ci."},
+		{"another git exec path", "GIT_EXEC_PATH=/tmp/x git commit -m x", "Refused by the guard: unresolvable: GIT_EXEC_PATH=/tmp/x for git."},
+		{"python -c built at run time", `python3 -c "$CODE"`, `Refused by the guard: unresolvable: python3 -c of "$CODE".`},
+		{"a script piped to a shell", "echo 'git commit -m x' | sh", "Refused by the guard: unresolvable: sh script from stdin."},
+		{"a script in a heredoc", "sh <<'EOF'\ngit commit -m x\nEOF", commitDenied},
+		{"xargs running a variable", `xargs "$CMD"`, `Refused by the guard: unresolvable: xargs running "$CMD".`},
+	})
+}
+
+func TestTheBypassesOfDiscardWorkAreClosed(t *testing.T) {
+	runBypasses(t, `{"git":{"deny":["discard-work"]}}`, []bypass{
+		{"sh -c", `sh -c 'git stash'`, discardWorkDenied},
+		{"bash -lc", `bash -lc 'git reset --hard'`, discardWorkDenied},
+		{"eval", "eval git clean -fdx", discardWorkDenied},
+		{"eval of a literal string", `eval 'git restore .'`, discardWorkDenied},
+		{"the subcommand from a variable", `git "$SUB"`, `Refused by the guard: unresolvable: git subcommand "$SUB".`},
+		{"a checkout operand from a variable", `git checkout "$TARGET"`, `Refused by the guard: unresolvable: argument "$TARGET" of git checkout.`},
+		{"a checkout flag from a variable", `git checkout $FLAGS main`, "Refused by the guard: unresolvable: argument $FLAGS of git checkout."},
+		{"a switch flag from a variable", `git switch $FLAGS main`, "Refused by the guard: unresolvable: argument $FLAGS of git switch."},
+		{"a shell alias", "alias s='git stash'; s", discardWorkDenied},
+		{"a shell function", "s() { git stash; }; s", discardWorkDenied},
+		{"a git alias", "git -c alias.st=stash st", discardWorkDenied},
+		{"a git alias with arguments", "git -c 'alias.undo=checkout --' undo a.txt", discardWorkDenied},
+		{"a git shell alias", "git -c 'alias.wipe=!git clean -fdx' wipe", discardWorkDenied},
+		{"a git alias from the environment", "git --config-env=alias.st=ST st", "Refused by the guard: unresolvable: git alias st from the environment."},
+		{"a git alias the guard cannot read", "git st", "Refused by the guard: unresolvable: git st."},
+		{"git -c with another configuration", "git -c core.editor=x stash", discardWorkDenied},
+		{"another git exec path", "GIT_EXEC_PATH=/tmp/x git stash", "Refused by the guard: unresolvable: GIT_EXEC_PATH=/tmp/x for git."},
+		{"a git configuration file the guard cannot read", "GIT_CONFIG_GLOBAL=/tmp/g git stash", "Refused by the guard: unresolvable: GIT_CONFIG_GLOBAL=/tmp/g for git."},
+		{"a script in a here string", "bash <<< 'git reset'", discardWorkDenied},
+		{"a trap", "trap 'git stash' EXIT", discardWorkDenied},
+	})
+}

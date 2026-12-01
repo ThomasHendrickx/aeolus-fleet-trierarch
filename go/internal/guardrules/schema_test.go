@@ -160,3 +160,9 @@ func TestResolvedRulesLimitCountsBytesRatherThanCharacters(t *testing.T) {
 		t.Fatalf("Read(UTF-8 rules over 64 KiB) = %v, want refusal", err)
 	}
 }
+
+func TestRulesAcceptTheCommitAndDiscardWorkGitActions(t *testing.T) {
+	if _, err := Read(withSets(1, aResolvedSet(`{"git":{"deny":["commit","discard-work"]}}`)), configured); err != nil {
+		t.Fatalf("Read(git deny commit and discard-work) = %v, want valid", err)
+	}
+}
