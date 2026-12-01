@@ -70,7 +70,8 @@ type gitCall struct {
 	// unresolvable is what keeps it from being read, "" when nothing does.
 	unresolvable string
 	// shellAlias is the shell command of a !alias it runs.
-	shellAlias string
+	shellAlias       string
+	pushDestinations []PushDestination
 }
 
 func (g *gitCall) act(action string) { g.actions[action] = true }
@@ -151,6 +152,10 @@ func readGit(run invocation) gitCall {
 		return result
 	}
 	for range maxNesting {
+		// Git gives its built-in push commands precedence over aliases.
+		if args[0].text == "push" || args[0].text == "send-pack" {
+			break
+		}
 		value, ok := aliases[args[0].text]
 		if !ok {
 			break
@@ -312,6 +317,7 @@ func (g *gitCall) readCommand(command string, args []word) {
 	switch command {
 	case "push", "send-pack":
 		g.readPush(words)
+		g.pushDestinations = readPushDestinations(args)
 	case "commit":
 		for _, w := range words {
 			if w.option && shortOption(w.text, 'n', "mFCctS") {
@@ -427,7 +433,7 @@ func (g *gitCall) readConfigCommand(words []gitWord) {
 // judgeGit checks the set's git rules against one git command.
 func judgeGit(set *Set, run invocation) *verdict {
 	denied := set.Rules.Git.Deny
-	if len(denied) == 0 || run.name != "git" {
+	if run.name != "git" {
 		return nil
 	}
 	read := readGit(run)
@@ -436,7 +442,16 @@ func judgeGit(set *Set, run invocation) *verdict {
 			return &verdict{rule: "git.deny " + action, set: set}
 		}
 	}
-	if read.unresolvable != "" {
+	if read.actions[gitPush] {
+		if len(read.pushDestinations) == 0 {
+			return mechanism("unresolvable: push destination")
+		}
+		if refusal := judgePush(set, read.pushDestinations); refusal != nil {
+			return refusal
+		}
+	}
+	push := set.Rules.Git.Push
+	if read.unresolvable != "" && (len(denied) > 0 || len(push.Allow) > 0 || len(push.Deny) > 0) {
 		return mechanism("unresolvable: " + read.unresolvable)
 	}
 	return nil
