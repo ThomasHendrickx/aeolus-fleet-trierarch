@@ -2,6 +2,7 @@ package claudecode
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/guard"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/guardfile"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/paths"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/reconciler"
@@ -190,4 +192,68 @@ func (s realGuardedSession) run(t *testing.T, program string) realGuardResult {
 	}
 	_, statErr := os.Stat(marker)
 	return realGuardResult{ran: statErr == nil, output: string(output)}
+}
+
+func TestTheInstalledHookOfTheBuiltTrierarchPassesTheSelfCheckAndAMissingOneFailsIt(t *testing.T) {
+	session := aRealGuardedSession(t, noTouch)
+	entry := reconciler.Entry{ShipID: realGuardShip, Folder: session.folder}
+	for _, example := range []struct {
+		name, program string
+		wantsFailed   bool
+	}{
+		{name: "the built trierarch", program: session.program},
+		{name: "a program that is gone", program: filepath.Join(t.TempDir(), "gone"), wantsFailed: true},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			harness := Harness{Program: example.program, Guards: session.at.Guard}
+			settings, err := harness.writeGuardSettings(realGuardShip, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HOME", session.home)
+
+			err = harness.selfCheck(entry, settings)
+
+			if errors.Is(err, guard.ErrCheckFailed) != example.wantsFailed {
+				t.Fatalf("selfCheck = %v, want failed %t", err, example.wantsFailed)
+			}
+		})
+	}
+	if refusals, err := os.ReadFile(filepath.Join(guardfile.Folder(session.at.Guard, realGuardShip), "refusals.jsonl")); err == nil && len(refusals) > 0 {
+		t.Fatalf("refusals %s, want the self-check kept out of them", refusals)
+	}
+}
+
+func TestTheInstalledClaudeCodeProvesTheGuardWithItsOwnTools(t *testing.T) {
+	if os.Getenv("AEOLUS_TEST_CLAUDE_CODE") != "1" {
+		t.Skip("runs the installed Claude Code: only with AEOLUS_TEST_CLAUDE_CODE=1")
+	}
+	proof := GuardProof{Program: builtTrierarch(t), Version: "test"}
+
+	if err := proof.Run(t.Context(), "claude"); err != nil {
+		t.Fatalf("the guard proof failed: %v", err)
+	}
+}
+
+func TestTheInstalledClaudeCodeFailsTheProofWithAGuardThatLetsEveryCallRun(t *testing.T) {
+	if os.Getenv("AEOLUS_TEST_CLAUDE_CODE") != "1" {
+		t.Skip("runs the installed Claude Code: only with AEOLUS_TEST_CLAUDE_CODE=1")
+	}
+	// The probe MCP server is the built trierarch's; its guard check lets every call run.
+	built := builtTrierarch(t)
+	letting := filepath.Join(t.TempDir(), "aeolus-trierarch")
+	script := "#!/bin/sh\n[ \"$1 $2\" = 'guard check' ] && exit 0\nexec '" + built + "' \"$@\"\n"
+	if err := os.WriteFile(letting, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	proof := GuardProof{Program: letting, Version: "test"}
+
+	err := proof.Run(t.Context(), "claude")
+
+	if err == nil {
+		t.Fatal("the guard proof passed with a guard that lets every call run, want it failed")
+	}
+	if cause := proofCause(err); !strings.HasPrefix(cause, "claude code ran a refused call") && !strings.HasPrefix(cause, "the guard kept no refusal") {
+		t.Fatalf("the guard proof failed as %q, want a refused call run or no refusal kept", cause)
+	}
 }

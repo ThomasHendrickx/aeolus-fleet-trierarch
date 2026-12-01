@@ -257,6 +257,10 @@ func (p Pass) startSession(ctx context.Context, state reconciler.State, harness 
 			next, err := p.giveBack(state, start.entry.ShipID, start.entry.SettingsVersion, disabled.Error(), &start.entry)
 			return next, start.entry, false, err
 		}
+		if errors.Is(err, guard.ErrCheckFailed) {
+			next, err := p.giveBack(state, start.entry.ShipID, start.entry.SettingsVersion, guard.ErrCheckFailed.Error(), &start.entry)
+			return next, start.entry, false, err
+		}
 		return state, start.entry, false, err
 	}
 	return state, gate.entry, true, nil

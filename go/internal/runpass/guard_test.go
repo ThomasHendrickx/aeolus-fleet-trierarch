@@ -2,11 +2,13 @@ package runpass
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/guard"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/reconciler"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/sessions"
 )
@@ -321,5 +323,17 @@ func TestUnprovenCodexStartsOnlyAfterItKnowsTheAssignmentHasNoRuleSets(t *testin
 		if got := registered(pass.fleet.calls); got == hasSets {
 			t.Fatalf("registered = %t with rule sets present %t", got, hasSets)
 		}
+	}
+}
+
+func TestACrewWhoseSessionFailsItsGuardCheckIsGivenBackWithGuardCheckFailed(t *testing.T) {
+	pass, _ := aGuardedPass(t, someGuardRules{scout: 1})
+	pass.harness.launchFails = fmt.Errorf("claude-code checks its installed hook: %w", guard.ErrCheckFailed)
+	pass.fleet.requests = []reconciler.Request{aRequest("")}
+
+	pass.run(t)
+
+	if !givenBack(pass.fleet.calls, "guard check failed") {
+		t.Fatalf("calls %q, want the request given back with guard check failed", pass.fleet.calls)
 	}
 }

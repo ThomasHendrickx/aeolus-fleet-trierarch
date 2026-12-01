@@ -65,6 +65,7 @@ func aHarness(t *testing.T) (Harness, *aRuntime, *anOnboarding) {
 		Events:     func(shipID string) string { return filepath.Join(events, shipID+".jsonl") },
 		Program:    "/usr/local/bin/aeolus-trierarch",
 		Guards:     t.TempDir(),
+		RunHook:    refusingHook,
 	}, running, onboarding
 }
 
