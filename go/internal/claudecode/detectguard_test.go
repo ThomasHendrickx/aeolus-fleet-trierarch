@@ -138,7 +138,7 @@ func TestTheGuardVersionIsTheInstalledClaudeCodeOnlyWhileDetectionProvedItWithTh
 	}
 }
 
-func TestOnlyAClaudeCodeOnTheHostWhoseInstalledVersionIsProvenHasAGuardProof(t *testing.T) {
+func TestOnlyAClaudeCodeWhoseInstalledVersionIsProvenHasAGuardProof(t *testing.T) {
 	for _, example := range []struct {
 		name        string
 		version     string
@@ -147,7 +147,8 @@ func TestOnlyAClaudeCodeOnTheHostWhoseInstalledVersionIsProvenHasAGuardProof(t *
 	}{
 		{name: "proven on the host", version: "2.1.293", want: true},
 		{name: "not proven on the host"},
-		{name: "proven, in containers", version: "2.1.293", isContainer: true},
+		{name: "proven, in containers", version: "2.1.293", isContainer: true, want: true},
+		{name: "not proven, in containers", isContainer: true},
 	} {
 		t.Run(example.name, func(t *testing.T) {
 			harness, _, _ := aHarness(t)
