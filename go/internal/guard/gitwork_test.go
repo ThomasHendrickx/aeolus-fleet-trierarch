@@ -19,6 +19,80 @@ func TestEveryGitCommitIsTheCommitAction(t *testing.T) {
 	})
 }
 
+// The owner widened guard amendment 7.1: the guard checks what a command
+// does, not how it is spelled, so every command that creates a commit is the
+// commit action, whatever its options.
+func TestEveryCommandThatCreatesACommitIsTheCommitAction(t *testing.T) {
+	runBypasses(t, `{"git":{"deny":["commit"]}}`, []bypass{
+		{"a merge", "git merge topic", commitDenied},
+		{"a merge commit", "git merge --no-ff -m x topic", commitDenied},
+		{"a squash merge", "git merge --squash topic", commitDenied},
+		{"a merge without its commit", "git merge --no-commit topic", commitDenied},
+		{"a pull", "git pull", commitDenied},
+		{"a pull from a remote", "git pull origin main", commitDenied},
+		{"a pull with a rebase", "git pull --rebase", commitDenied},
+		{"a cherry-pick", "git cherry-pick abc123", commitDenied},
+		{"a cherry-pick of a range", "git cherry-pick abc123..def456", commitDenied},
+		{"a cherry-pick without its commit", "git cherry-pick -n abc123", commitDenied},
+		{"a cherry-pick continued", "git cherry-pick --continue", commitDenied},
+		{"a revert", "git revert abc123", commitDenied},
+		{"a revert without editing", "git revert --no-edit HEAD", commitDenied},
+		{"a revert without its commit", "git revert -n HEAD", commitDenied},
+		{"an am", "git am 0001-x.patch", commitDenied},
+		{"an am from stdin", "git am < 0001-x.patch", commitDenied},
+		{"an am of a mailbox", "git am -3 mbox", commitDenied},
+		{"a commit-tree", "git commit-tree 4b825dc -m x", commitDenied},
+		{"a commit-tree with a parent", "git commit-tree 4b825dc -p HEAD -m x", commitDenied},
+		{"a merge in another repository", "git -C ../other merge topic", commitDenied},
+		{"a cherry-pick by git's full path", "/usr/bin/git cherry-pick abc123", commitDenied},
+	})
+}
+
+// Each bypass class of guard design section 2, for every command that
+// creates a commit besides git commit itself.
+func TestTheBypassesOfEveryCommandThatCreatesACommitAreClosed(t *testing.T) {
+	for _, form := range []struct{ command, call string }{
+		{"merge", "merge topic"},
+		{"pull", "pull origin main"},
+		{"cherry-pick", "cherry-pick abc123"},
+		{"revert", "revert --no-edit HEAD"},
+		{"am", "am 0001-x.patch"},
+		{"commit-tree", "commit-tree 4b825dc -m x"},
+	} {
+		t.Run(form.command, func(t *testing.T) {
+			call := "git " + form.call
+			runBypasses(t, `{"git":{"deny":["commit"]}}`, []bypass{
+				{"sh -c", "sh -c '" + call + "'", commitDenied},
+				{"bash -c nested in sh -c", `sh -c "bash -c '` + call + `'"`, commitDenied},
+				{"eval", "eval " + call, commitDenied},
+				{"eval of a literal string", "eval '" + call + "'", commitDenied},
+				{"the subcommand from a variable", `git "$SUB" x`, `Refused by the guard: unresolvable: git subcommand "$SUB".`},
+				{"git from a variable", "$GIT " + form.call, "Refused by the guard: unresolvable: command name $GIT."},
+				{"a flag from a variable", "git " + form.command + " $FLAGS", commitDenied},
+				{"an operand from a variable", "git " + form.command + ` "$TARGET"`, commitDenied},
+				{"a shell alias", "alias c='" + call + "'; c", commitDenied},
+				{"a shell function", "c() { " + call + "; }; c", commitDenied},
+				{"a git alias", "git -c alias.c=" + form.command + " c x", commitDenied},
+				{"a git shell alias", "git -c 'alias.c=!" + call + "' c", commitDenied},
+				{"a git alias from the environment", "git --config-env=alias.c=C c x", "Refused by the guard: unresolvable: git alias c from the environment."},
+				{"a git alias in GIT_CONFIG_PARAMETERS", `GIT_CONFIG_PARAMETERS="'alias.c'='` + form.command + `'" git c x`, `Refused by the guard: unresolvable: GIT_CONFIG_PARAMETERS="'alias.c'='` + form.command + `'" for git.`},
+				{"a git alias in GIT_CONFIG_KEY", "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.c GIT_CONFIG_VALUE_0=" + form.command + " git c x", "Refused by the guard: unresolvable: GIT_CONFIG_KEY_0=alias.c for git."},
+				{"a git alias the guard cannot read", "git c x", "Refused by the guard: unresolvable: git c."},
+				{"git -c with another configuration", "git -c core.editor=x " + form.call, commitDenied},
+				{"another git exec path", "GIT_EXEC_PATH=/tmp/x " + call, "Refused by the guard: unresolvable: GIT_EXEC_PATH=/tmp/x for git."},
+				{"a git configuration file the guard cannot read", "GIT_CONFIG_GLOBAL=/tmp/g " + call, "Refused by the guard: unresolvable: GIT_CONFIG_GLOBAL=/tmp/g for git."},
+				{"python -c built at run time", `python3 -c "$CODE"`, `Refused by the guard: unresolvable: python3 -c of "$CODE".`},
+				{"a script piped to a shell", "echo '" + call + "' | sh", "Refused by the guard: unresolvable: sh script from stdin."},
+				{"a script in a heredoc", "sh <<'EOF'\n" + call + "\nEOF", commitDenied},
+				{"a script in a here string", "bash <<< '" + call + "'", commitDenied},
+				{"a trap", "trap '" + call + "' EXIT", commitDenied},
+				{"xargs running git", "echo x | xargs " + call, commitDenied},
+				{"xargs running a variable", `xargs "$CMD"`, `Refused by the guard: unresolvable: xargs running "$CMD".`},
+			})
+		})
+	}
+}
+
 func TestEachDiscardWorkFormIsTheDiscardWorkAction(t *testing.T) {
 	runBypasses(t, `{"git":{"deny":["discard-work"]}}`, []bypass{
 		{"clean", "git clean -fd", discardWorkDenied},
@@ -66,7 +140,6 @@ func TestAGitCommandThatNeitherCommitsNorDiscardsWorkRuns(t *testing.T) {
 		"git checkout -B topic",
 		"git switch main",
 		"git switch -c topic",
-		"git commit-tree 4b825dc -m x",
 	} {
 		t.Run(command, func(t *testing.T) {
 			checker, _ := aChecker(aSet("rules", "abcdef1", `{"git":{"deny":["commit","discard-work"]}}`))
