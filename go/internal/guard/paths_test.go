@@ -15,6 +15,14 @@ func TestAWriteInsideTheShipsFolderRuns(t *testing.T) {
 	allowed(t, checker, aShellCall("echo x > a.txt 2>/dev/null && ls >&2 && touch b.txt"))
 }
 
+func TestAWriteInTheScratchFolderRunsWhileTmpStaysRefused(t *testing.T) {
+	checker, _ := aChecker()
+
+	allowed(t, checker, aWrite(shipFolder+"/.scratch/note"))
+	allowed(t, checker, aShellCall("echo x > "+shipFolder+"/.scratch/note"))
+	refusedAs(t, checker, aWrite("/tmp/note"), "Refused by the guard: outside the boundary: /tmp/note.")
+}
+
 func TestAWriteOutsideTheBoundaryIsRefusedWithoutRuleSetsToo(t *testing.T) {
 	checker, _ := aChecker()
 

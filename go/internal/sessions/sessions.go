@@ -16,6 +16,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -208,6 +209,19 @@ func writeMcpConfig(path string, config []byte) error {
 	return os.Chmod(path, 0o600)
 }
 
+// ScratchName is the scratch folder in a ship's folder: inside the guard's boundary, where a session's TMPDIR points. /tmp stays outside it.
+// Releasing the ship removes it with the ship's folder.
+const ScratchName = ".scratch"
+
+// MakeScratch makes the ship's scratch folder, for its user only, and answers its path.
+func MakeScratch(shipFolder string) (string, error) {
+	scratch := filepath.Join(shipFolder, ScratchName)
+	if err := os.MkdirAll(scratch, 0o700); err != nil {
+		return "", fmt.Errorf("make the scratch folder: %w", err)
+	}
+	return scratch, nil
+}
+
 // Start starts the ship's session under a hold of its own, its last one stopped first, and returns once the hold answers.
 func (r Runtime) Start(session Start) error {
 	if err := r.Stop(session.ShipID); err != nil {
@@ -219,6 +233,17 @@ func (r Runtime) Start(session Start) error {
 	}
 	if err := os.Remove(files.GuardProblem); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	if r.HeldAs == nil && session.ShipFolder != "" {
+		scratch, err := MakeScratch(session.ShipFolder)
+		if err != nil {
+			return err
+		}
+		session.Env = maps.Clone(session.Env)
+		if session.Env == nil {
+			session.Env = map[string]string{}
+		}
+		session.Env["TMPDIR"] = scratch
 	}
 	if r.HeldAs != nil {
 		held, err := r.HeldAs(session, files)
