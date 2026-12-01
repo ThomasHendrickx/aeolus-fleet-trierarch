@@ -20,15 +20,56 @@ import (
 
 const guardHookTimeout = 10
 
-// ValidateGuardFlags refuses operator flags that could bypass the hook or separate the turn from its appended options.
+// ValidateGuardFlags refuses launch flags that can bypass the guard or enable native approvals.
 func ValidateGuardFlags(flags []string) error {
-	for _, flag := range flags {
-		name, _, _ := strings.Cut(flag, "=")
-		if name == "--dangerously-bypass-hook-trust" || name == "--" {
+	for i := 0; i < len(flags); i++ {
+		flag := flags[i]
+		name, value, attached := strings.Cut(flag, "=")
+		switch {
+		case name == "--dangerously-bypass-hook-trust" || name == "--":
 			return &guard.DisabledError{Reason: name + " is forbidden in Codex launch flags"}
+		case name == "--approve-for-me" || name == "--full-auto":
+			return nativeApprovalsEnabled()
+		case name == "--ask-for-approval" || name == "-a" || name == "--config" || name == "-c":
+			if !attached && i+1 < len(flags) {
+				i++
+				value = flags[i]
+			}
+			if name == "--config" || name == "-c" {
+				if approvalOverrideAsks(value) {
+					return nativeApprovalsEnabled()
+				}
+			} else if value != "never" {
+				return nativeApprovalsEnabled()
+			}
+		case strings.HasPrefix(flag, "-a"):
+			if strings.TrimPrefix(flag, "-a") != "never" {
+				return nativeApprovalsEnabled()
+			}
+		case strings.HasPrefix(flag, "-c"):
+			if approvalOverrideAsks(strings.TrimPrefix(flag, "-c")) {
+				return nativeApprovalsEnabled()
+			}
 		}
 	}
 	return nil
+}
+
+func approvalOverrideAsks(override string) bool {
+	key, value, _ := strings.Cut(override, "=")
+	if strings.TrimSpace(key) != "approval_policy" {
+		return false
+	}
+	switch strings.TrimSpace(value) {
+	case "never", `"never"`, "'never'":
+		return false
+	default:
+		return true
+	}
+}
+
+func nativeApprovalsEnabled() error {
+	return &guard.DisabledError{Reason: "Codex native approvals must be set to never"}
 }
 
 func shellQuote(word string) string {

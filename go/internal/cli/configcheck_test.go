@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -47,7 +48,7 @@ func TestConfigCheckSaysTheFlagsAndWhatEachHarnessLaunches(t *testing.T) {
 	const claude = "claude -p --input-format stream-json --output-format stream-json --verbose (adapter) --chrome --model claude-sonnet-5 --effort high (configuration) --permission-mode manual (adapter, when the Claude Code settings for the folder make plan the default mode) --disallowedTools=AskUserQuestion,EnterPlanMode,ExitPlanMode (adapter)"
 	first := strings.ReplaceAll(prompt.First("<first prompt>"), "\n", `\n`)
 	const codex = "codex exec"
-	const codexFlags = " --json (adapter) --config=tools.experimental_request_user_input.enabled=false (adapter) --config=features.apps=false (adapter) -- "
+	const codexFlags = " --json (adapter) --config=tools.experimental_request_user_input.enabled=false (adapter) --config=features.apps=false (adapter) --config=approval_policy=never (adapter) -- "
 	want := strings.Join([]string{
 		"The configuration at " + at.Config + " fits.",
 		"Sessions run on the host.",
@@ -294,5 +295,53 @@ func TestConfigCheckRefusesTheCodexHookTrustBypassInHarnessAndOptionFlags(t *tes
 				t.Fatalf("config check = %q, %d, want the flag refused", output, code)
 			}
 		})
+	}
+}
+
+func TestConfigCheckRefusesFlagsThatEnableCodexApprovals(t *testing.T) {
+	for _, example := range []struct {
+		name     string
+		flags    []string
+		accepted bool
+	}{
+		{"automatic approval review", []string{"--approve-for-me"}, false},
+		{"long approval flag", []string{"--ask-for-approval=on-request"}, false},
+		{"short approval flag", []string{"-a", "on-request"}, false},
+		{"attached short approval flag", []string{"-aon-request"}, false},
+		{"separate long config value", []string{"--config", "approval_policy=on-request"}, false},
+		{"attached long config value", []string{"--config=approval_policy=on-request"}, false},
+		{"separate short config value", []string{"-c", "approval_policy = 'on-request'"}, false},
+		{"attached short config value", []string{"-capproval_policy=on-request"}, false},
+		{"equals short config value", []string{"-c=approval_policy=on-request"}, false},
+		{"explicitly never", []string{"--config=approval_policy=never"}, true},
+		{"unrelated configuration", []string{"-c", "shell_environment_policy.set.APPROVAL=on-request"}, true},
+	} {
+		for _, place := range []string{"harness flags", "option flags"} {
+			t.Run(example.name+"/"+place, func(t *testing.T) {
+				machine, at := aCheckedMachine(t)
+				flags, err := json.Marshal(example.flags)
+				if err != nil {
+					t.Fatal(err)
+				}
+				harness := `"flags":` + string(flags) + `,"options":{}`
+				if place == "option flags" {
+					harness = `"flags":[],"options":{"effort":{"values":{"high":` + string(flags) + `}}}`
+				}
+				configuration := `{"caps":{"ships":4,"running":2},"repositories":{},"folders":{},"harnesses":{"codex":{` + harness + `}}}`
+				if err := os.WriteFile(at.Config, []byte(configuration), 0o600); err != nil {
+					t.Fatal(err)
+				}
+
+				output, code := Main([]string{"config", "check"}, machine)
+
+				if example.accepted {
+					if code != 0 {
+						t.Fatalf("config check = %q, %d, want success", output, code)
+					}
+				} else if code == 0 || !strings.Contains(output, "Codex native approvals must be set to never") {
+					t.Fatalf("config check = %q, %d, want an approval policy refusal", output, code)
+				}
+			})
+		}
 	}
 }
