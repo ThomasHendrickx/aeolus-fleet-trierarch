@@ -195,7 +195,7 @@ describe('the owner answers a passed request', () => {
     aDelivery(ANSWER_CONTENT_TYPE, { questionId: passedId, option: 1, note: 'go ahead', ...payload }, { senderShipId: OWNER_ID, senderName: 'lead', senderType: 'orchestrator', inReplyTo: OWNER_MESSAGE, ...overrides });
 
   /** The passed question's uuid is not known before it is asked, so the answer is built once it is. */
-  async function answered(whoami: StubAnswer, answer: (passedId: string) => unknown) {
+  async function answered(whoami: StubAnswer, answer: (passedId: string) => unknown, whoamiLater: StubAnswer = whoami) {
     const stub = await crewed(whoami, [aDelivery(QUESTION_CONTENT_TYPE, childQuestion, { messageId: CHILD_MESSAGE })]);
     fleet = stub;
     await run('aeolus-push.sh', ['hand']);
@@ -204,7 +204,7 @@ describe('the owner answers a passed request', () => {
     const passedId = askInputSchema.parse(bodiesTo(stub, ASK_PATH)[0]).id;
     await stub.close();
     fleet = await startRoutedStubFleet({
-      [WHOAMI_PATH]: [whoami],
+      [WHOAMI_PATH]: [whoamiLater],
       [SEND_PATH]: [sent],
       [ACK_PATH]: [empty],
       '/api/v1/ship/handed': [{ status: 200, body: { state: 'handed' } }],
@@ -259,7 +259,7 @@ describe('the owner answers a passed request', () => {
   });
 
   it('answers the child with a denial when no person is at the root, deciding itself', async () => {
-    const { hand } = await answered(ownedBy('agent', 'argo'), (passedId) => answerFrom(passedId));
+    const { hand } = await answered(ownedBy('agent'), (passedId) => answerFrom(passedId), ownedBy('agent', 'argo'));
 
     await hand();
 
