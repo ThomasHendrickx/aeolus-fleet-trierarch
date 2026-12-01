@@ -88,3 +88,54 @@ func TestAHookThatDoesNotEndByItsDeadlineAnswersNoExitCode(t *testing.T) {
 		t.Fatalf("RunHook = %d after %v, want -1 soon after its deadline", code, time.Since(started))
 	}
 }
+
+func TestACommandRunsOnceAsTheShipsSessionSeesTheHostWithOnlyThePortGivenOnItsLoopback(t *testing.T) {
+	r, _ := aContainerRuntime(t)
+	binary, calls, _ := aRecordingBinary(t, "", 3, "0")
+	r.Binary, r.Run = binary, nil
+	shipFolder := filepath.Join(t.TempDir(), scout)
+	folder := filepath.Join(shipFolder, "repositories")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	code, err := r.RunOnce(context.Background(), scout, folder, shipFolder, 43210, map[string]string{"B": "2", "A": "1"}, []string{"claude", "-p"})
+
+	if err != nil || code != 3 {
+		t.Fatalf("RunOnce = %d, %v, want the command's exit code", code, err)
+	}
+	kept := callsOf(t, calls)
+	at := slices.IndexFunc(kept, func(call []string) bool { return call[0] == "run" })
+	if at < 0 {
+		t.Fatalf("calls %q, want the command run", kept)
+	}
+	home, sockets, temp := filepath.Join(shipFolder, "home"), filepath.Join(shipFolder, "sockets"), filepath.Join(shipFolder, "tmp")
+	want := []string{
+		"run", "--rm", "--read-only", "--name", "trierarch-" + scout, "--memory-swap", "4g", "--memory", "4g", "--cpus", "2", "--pids-limit", "4096",
+		"--userns=keep-id:uid=1000,gid=1000",
+		"--volume", folder + ":" + folder, "--volume", home + ":/home/ubuntu", "--volume", sockets + ":" + sockets, "--volume", temp + ":/tmp",
+		"--network", "pasta:--no-map-gw,-t,none,-u,none,-T,43210,-U,none",
+		"--env", "A=1", "--env", "B=2", "--workdir", folder, r.Image, "claude", "-p",
+	}
+	if !slices.Equal(kept[at], want) {
+		t.Fatalf("the command ran as %q, want %q", kept[at], want)
+	}
+	for _, mounted := range []string{home, sockets, temp} {
+		if _, err := os.Stat(mounted); err != nil {
+			t.Fatalf("%s: %v, want each folder it mounts made", mounted, err)
+		}
+	}
+}
+
+func TestACommandRunOnceThatDoesNotEndByItsDeadlineIsAnError(t *testing.T) {
+	r, _ := aContainerRuntime(t)
+	binary, _, _ := aRecordingBinary(t, "", 0, "30")
+	r.Binary, r.Run = binary, nil
+	shipFolder := filepath.Join(t.TempDir(), scout)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+
+	if _, err := r.RunOnce(ctx, scout, filepath.Join(shipFolder, "repositories"), shipFolder, 43210, nil, []string{"claude"}); err == nil {
+		t.Fatal("RunOnce past its deadline answered no error")
+	}
+}
