@@ -299,7 +299,7 @@ describe('config check', () => {
     const codex = 'codex exec -m gpt-5.6-terra (configuration) --json (adapter) --config=tools.experimental_request_user_input.enabled=false (adapter) ';
     // The ChatGPT apps are off in the Go trierarch's sessions (#329); sessions start Codex with apps disabled.
     const noApps = '(?:--config=features\\.apps=false \\(adapter\\) )?';
-    expect(lines.find((line) => line.startsWith('  first start: codex'))).toMatch(new RegExp(`^  first start: ${escaped(codex)}${noApps}-- "<first prompt>\\\\n\\\\nNo human reads this terminal\\.`));
+    expect(lines.find((line) => line.startsWith('  first start: codex'))).toMatch(new RegExp(`^  first start: ${escaped(codex)}${noApps}${escaped('--config=approval_policy=never (adapter) ')}-- "<first prompt>\\\\n\\\\nNo human reads this terminal\\.`));
     expect(lines.find((line) => line.startsWith('  restart: codex'))).toMatch(new RegExp(`^  restart: codex exec resume --last -m gpt-5.6-terra \\(configuration\\) --json`));
   });
 

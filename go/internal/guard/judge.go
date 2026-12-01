@@ -14,7 +14,7 @@ func (c Checker) judge(ctx context.Context, read call, sets []Set) *verdict {
 	}
 	var shell *analysis
 	if read.kind == kindShell {
-		analyzed, err := analyzeShell(read.command, read.cwd, c.Home)
+		analyzed, err := analyzeShell(read.command, read.cwd, c.Home, c.Tmp)
 		if err != nil {
 			return failed("shell input unparsable")
 		}
@@ -166,6 +166,9 @@ func (c Checker) judgeSet(set *Set, read call, shell *analysis, writes []resolve
 	}
 	if len(tools.Allow) > 0 && !anyWildcard(tools.Allow, read.kind) {
 		return &verdict{rule: "tools.allow lacks " + read.kind, set: set}
+	}
+	if set.Rules.Background.Deny && (read.background || (shell != nil && shell.startsBackground)) {
+		return &verdict{rule: "background.deny", set: set}
 	}
 	if shell != nil {
 		for _, run := range shell.invocations {

@@ -43,8 +43,11 @@ type invocation struct {
 type analysis struct {
 	invocations     []invocation
 	launchesHarness bool
-	unresolvable    []string
-	writes          []writeTarget
+	// startsBackground is whether the input starts a background process: a
+	// statement ending in &, a coproc, nohup, setsid or disown.
+	startsBackground bool
+	unresolvable     []string
+	writes           []writeTarget
 	// links are the symbolic links the input makes, by absolute path.
 	links map[string]string
 }
@@ -62,8 +65,12 @@ type state struct {
 	gitEnv map[string]word
 }
 
-func newState(cwd, home string) *state {
-	return &state{cwd: cwd, vars: map[string]string{"HOME": home}, gitEnv: map[string]word{}}
+func newState(cwd, home, tmp string) *state {
+	vars := map[string]string{"HOME": home}
+	if tmp != "" {
+		vars["TMPDIR"] = tmp
+	}
+	return &state{cwd: cwd, vars: vars, gitEnv: map[string]word{}}
 }
 
 func (s *state) copy() *state {
@@ -87,6 +94,7 @@ func (s *state) merge(other *state) {
 // analyzer reads shell input into its analysis.
 type analyzer struct {
 	home  string
+	tmp   string
 	out   *analysis
 	depth int
 }
@@ -100,13 +108,13 @@ func parseShell(source string) (*syntax.File, error) {
 }
 
 // analyzeShell reads the shell input of a call run in cwd.
-func analyzeShell(source, cwd, home string) (*analysis, error) {
+func analyzeShell(source, cwd, home, tmp string) (*analysis, error) {
 	file, err := parseShell(source)
 	if err != nil {
 		return nil, err
 	}
-	a := &analyzer{home: home, out: &analysis{links: map[string]string{}}}
-	a.stmts(file.Stmts, newState(cwd, home))
+	a := &analyzer{home: home, tmp: tmp, out: &analysis{links: map[string]string{}}}
+	a.stmts(file.Stmts, newState(cwd, home, tmp))
 	return a.out, nil
 }
 
@@ -135,6 +143,9 @@ func (a *analyzer) stmts(list []*syntax.Stmt, st *state) {
 
 // stmt reads one statement; piped says its stdin comes from a pipe.
 func (a *analyzer) stmt(s *syntax.Stmt, st *state, piped bool) {
+	if s.Background || s.Coprocess {
+		a.out.startsBackground = true
+	}
 	var stdin *syntax.Redirect
 	for _, redirect := range s.Redirs {
 		a.substitutions(redirect.Word, st)
@@ -196,6 +207,7 @@ func (a *analyzer) stmt(s *syntax.Stmt, st *state, piped bool) {
 			a.stmt(cmd.Stmt, st, piped)
 		}
 	case *syntax.CoprocClause:
+		a.out.startsBackground = true
 		a.stmt(cmd.Stmt, st.copy(), false)
 	case *syntax.ArithmCmd, *syntax.TestClause, *syntax.LetClause:
 		a.substitutions(cmd, st)
@@ -332,6 +344,9 @@ func (a *analyzer) simple(words []word, env map[string]word, st *state, input sh
 	base := path.Base(name.text)
 	args := words[1:]
 	a.out.invocations = append(a.out.invocations, invocation{name: base, args: args, env: env, state: st.copy()})
+	if backgroundCommands[base] {
+		a.out.startsBackground = true
+	}
 	if writes, ok := writers[base]; ok {
 		writes(a, args, st)
 	}
@@ -360,6 +375,9 @@ type runCall struct {
 	state *state
 	input shellInput
 }
+
+// backgroundCommands are the commands that start or detach a background process.
+var backgroundCommands = map[string]bool{"nohup": true, "setsid": true, "disown": true}
 
 var runners map[string]func(a *analyzer, c runCall)
 
@@ -795,7 +813,7 @@ func (a *analyzer) literalStdin(input shellInput) (string, bool) {
 	}
 	switch redirect.Op {
 	case syntax.WordHdoc:
-		value := a.word(redirect.Word, newState("", a.home))
+		value := a.word(redirect.Word, newState("", a.home, a.tmp))
 		return value.text, value.literal
 	case syntax.Hdoc, syntax.DashHdoc:
 		if redirect.Hdoc == nil {

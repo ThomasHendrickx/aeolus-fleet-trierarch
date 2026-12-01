@@ -99,3 +99,28 @@ func TestCodexProofRequiresARefusedToolCallForEachWatchdogFailure(t *testing.T) 
 		}
 	}
 }
+
+func TestCodexGuardProbeRunsWithoutNativeApprovals(t *testing.T) {
+	hooks := `[{"key":"guard","source":"sessionFlags","eventName":"preToolUse","matcher":"*","handlerType":"command","command":"guard","timeoutSec":10,"currentHash":"guard-hash","enabled":true,"trustStatus":"trusted"}]`
+	appServer, _ := anAppServer(t, hooks)
+	folder := t.TempDir()
+	program := filepath.Join(folder, "codex")
+	script := `#!/bin/sh
+if [ "$1" = app-server ]; then
+  exec ` + shellQuote(appServer) + ` "$@"
+fi
+printf '%s\n' "$@"
+`
+	if err := os.WriteFile(program, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	flags, err := runGuardProbeTurn(t.Context(), AppServer{Program: program, Folder: folder}, "model", "guard", "probe", nil)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(flags, "\n--config=approval_policy=never\n") {
+		t.Fatalf("guard probe launched with %q, want native approvals off", flags)
+	}
+}
