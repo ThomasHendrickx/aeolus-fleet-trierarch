@@ -2059,6 +2059,29 @@ describe('the hand-over (#756): the watcher receives one delivery, and the hooks
       expect(stub.calls).toHaveLength(calls);
     });
 
+    it('tells the idle session one line of the trierarch\'s own, marking its turn busy, and takes nothing from the fleet (approval path 4.7)', async () => {
+      fleet = await startRoutedStubFleet({ '/api/v1/ship/turn': [taken] });
+      crewedByATrierarch(fleet.url);
+      aTurnEnded();
+      const line = 'Your owner allowed once: Run `rm -rf build`. Retry this exact action.';
+
+      const result = await start('aeolus-push.sh', { args: ['tell'], stdin: line, env: NO_WAITS }).done;
+
+      expect(result).toMatchObject({ status: 0, stdout: `${line}\n` });
+      expect(turn().stdout).toMatch(/^busy /);
+      expect(callsTo(fleet, '/api/v1/ship/pushReceive')).toHaveLength(0);
+    });
+
+    it('tells nothing while the turn is busy, so the line waits for the next idle', async () => {
+      fleet = await startRoutedStubFleet({ '/api/v1/ship/turn': [taken] });
+      crewedByATrierarch(fleet.url);
+      aPromptSubmitted();
+
+      const result = await start('aeolus-push.sh', { args: ['tell'], stdin: 'Your owner denied: Run `ls`.', env: NO_WAITS }).done;
+
+      expect(result).toMatchObject({ status: 1, stdout: '' });
+    });
+
     it('reports no handed task for a permission question before hand-over', () => {
       crewedByATrierarch('https://fleet.example');
       expect(run('aeolus-push.sh', { args: ['permission-context'] })).toMatchObject({ status: 0, stdout: '{}\n' });
