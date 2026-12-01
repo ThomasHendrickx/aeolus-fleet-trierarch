@@ -43,8 +43,11 @@ type invocation struct {
 type analysis struct {
 	invocations     []invocation
 	launchesHarness bool
-	unresolvable    []string
-	writes          []writeTarget
+	// startsBackground is whether the input starts a background process: a
+	// statement ending in &, a coproc, nohup, setsid or disown.
+	startsBackground bool
+	unresolvable     []string
+	writes           []writeTarget
 	// links are the symbolic links the input makes, by absolute path.
 	links map[string]string
 }
@@ -135,6 +138,9 @@ func (a *analyzer) stmts(list []*syntax.Stmt, st *state) {
 
 // stmt reads one statement; piped says its stdin comes from a pipe.
 func (a *analyzer) stmt(s *syntax.Stmt, st *state, piped bool) {
+	if s.Background || s.Coprocess {
+		a.out.startsBackground = true
+	}
 	var stdin *syntax.Redirect
 	for _, redirect := range s.Redirs {
 		a.substitutions(redirect.Word, st)
@@ -196,6 +202,7 @@ func (a *analyzer) stmt(s *syntax.Stmt, st *state, piped bool) {
 			a.stmt(cmd.Stmt, st, piped)
 		}
 	case *syntax.CoprocClause:
+		a.out.startsBackground = true
 		a.stmt(cmd.Stmt, st.copy(), false)
 	case *syntax.ArithmCmd, *syntax.TestClause, *syntax.LetClause:
 		a.substitutions(cmd, st)
@@ -332,6 +339,9 @@ func (a *analyzer) simple(words []word, env map[string]word, st *state, input sh
 	base := path.Base(name.text)
 	args := words[1:]
 	a.out.invocations = append(a.out.invocations, invocation{name: base, args: args, env: env, state: st.copy()})
+	if backgroundCommands[base] {
+		a.out.startsBackground = true
+	}
 	if writes, ok := writers[base]; ok {
 		writes(a, args, st)
 	}
@@ -360,6 +370,9 @@ type runCall struct {
 	state *state
 	input shellInput
 }
+
+// backgroundCommands are the commands that start or detach a background process.
+var backgroundCommands = map[string]bool{"nohup": true, "setsid": true, "disown": true}
 
 var runners map[string]func(a *analyzer, c runCall)
 

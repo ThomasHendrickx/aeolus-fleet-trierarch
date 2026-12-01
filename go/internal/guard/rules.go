@@ -19,10 +19,11 @@ type Set struct {
 
 // Rules are the four rule types of a rule set, each optional.
 type Rules struct {
-	Commands   CommandRules `json:"commands"`
-	Git        GitRules     `json:"git"`
-	WritePaths PathRules    `json:"writePaths"`
-	Tools      ToolRules    `json:"tools"`
+	Commands   CommandRules    `json:"commands"`
+	Git        GitRules        `json:"git"`
+	WritePaths PathRules       `json:"writePaths"`
+	Tools      ToolRules       `json:"tools"`
+	Background BackgroundRules `json:"background"`
 }
 
 // CommandRules deny commands, or allow only the listed ones when Allow is not empty.
@@ -52,6 +53,12 @@ type PathRules struct {
 type ToolRules struct {
 	Deny  []string `json:"deny"`
 	Allow []string `json:"allow"`
+}
+
+// BackgroundRules refuse a call that starts a background process when Deny is
+// true (design 7.1).
+type BackgroundRules struct {
+	Deny bool `json:"deny"`
 }
 
 // decodeSets reads the kept sets, refusing a field the rule set file does not
