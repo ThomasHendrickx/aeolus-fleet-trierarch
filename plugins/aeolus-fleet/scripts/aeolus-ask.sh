@@ -359,6 +359,13 @@ ask_owner() {
 pass_up() {
   local name owner_id root reuse=''
   [ -f "$(received_file "$1")" ] || usage "no approval request with the uuid $1 is open: none was received, or its child withdrew it"
+  # The sender is the ship the chain lists last: the asking ship, or the relay
+  # that added itself. Core answers no ship whether another is its direct
+  # child, so this checks the request is consistent, not who owns its sender.
+  local delivery
+  delivery="$(cat "$(received_file "$1")")"
+  [ "$(chain_names "$(aeolus_json_value "$(aeolus_json_value "$(aeolus_json_string "$delivery" payload)" approval)" chain)" | tail -n 1)" = "$(aeolus_json_string "$delivery" senderName)" ] \
+    || usage "the approval request $1 came from a ship its chain does not list last: it is not passed"
   read_whoami
   name="$(aeolus_json_string "$whoami" name)"
   owner_id="$(aeolus_json_string "$whoami" ownerShipId)"
