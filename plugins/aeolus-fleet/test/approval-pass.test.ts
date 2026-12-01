@@ -309,3 +309,261 @@ describe('the child withdraws a passed request', () => {
     expect(bodiesTo(fleet, ACK_PATH)).toHaveLength(1);
   });
 });
+
+const FORMER_OWNER_ID = OWNER_ID;
+const NEW_OWNER_ID = 'shp_01m3tbfspe96yf1rnr4ank9h1k';
+const unavailable: StubAnswer = { status: 503, body: { code: 'SERVICE_UNAVAILABLE', message: 'busy' } };
+
+/** whoami of the ship after its owner changed to another agent, or to a chain with argo at its root. */
+const ownedAfterChange = (ownerRoot: 'person' | 'argo'): StubAnswer => ({
+  status: 200,
+  body: { shipId: SHIP_ID, fleetId: 'flt_01m3tbfspe96yf1rnr4ank9h1e', name: 'scout', type: 'reviewer', ownerShipId: NEW_OWNER_ID, ownerName: 'chief', ownerKind: 'agent', ownerRoot },
+});
+
+/** The owner's answer to the passed question, as the fleet delivers it. */
+const ownerAnswer = (passedId: string, { overrides = {}, payload = {} }: { overrides?: Record<string, unknown>; payload?: Record<string, unknown> } = {}) =>
+  aDelivery({
+    contentType: ANSWER_CONTENT_TYPE,
+    payload: { questionId: passedId, option: 1, note: 'go ahead', ...payload },
+    overrides: { senderShipId: OWNER_ID, senderName: 'lead', senderType: 'orchestrator', inReplyTo: OWNER_MESSAGE, ...overrides },
+  });
+
+/** After the pass, a fresh fleet: whoami, send and ack answer as given, and the push receive hands these deliveries over, one per call. */
+async function thenFleet(setup: { whoami: StubAnswer; deliveries: readonly unknown[]; sends?: readonly StubAnswer[]; acks?: readonly StubAnswer[] }): Promise<StubFleet> {
+  await fleet?.close();
+  fleet = await startRoutedStubFleet({
+    [WHOAMI_PATH]: [setup.whoami],
+    [SEND_PATH]: setup.sends ?? [sent],
+    [ASK_PATH]: [{ status: 200, body: { messageId: 'msg_01m3tbfspe96yf1rnr4ank9h1m' } }],
+    [ACK_PATH]: setup.acks ?? [empty],
+    '/api/v1/ship/handed': [{ status: 200, body: { state: 'handed' } }],
+    '/api/v1/ship/handled': [empty],
+    '/api/v1/ship/pushReceive': setup.deliveries.map(receiving),
+    '/api/v1/ship/receive': [{ status: 200, body: { deliveries: setup.deliveries } }],
+  });
+  expect((await run({ script: 'aeolus-identity.sh', args: ['write', fleet.url, SHIP_ID, 'scout'], stdin: CREW_TOKEN })).status).toBe(0);
+  clearStore();
+  return fleet;
+}
+
+const hand = () => run({ script: 'aeolus-push.sh', args: ['hand'] });
+
+describe('an answer counts only as a reply to the passed question while it is open (4.1 check 1)', () => {
+  it('does not count an answer that replies to another message, and relays nothing', async () => {
+    const { passedId } = await passedUp(ownedBy('agent'), []);
+    const stub = await thenFleet({ whoami: ownedBy('agent'), deliveries: [ownerAnswer(passedId, { overrides: { inReplyTo: 'msg_01m3tbfspe96yf1rnr4ank9h1n' } })] });
+
+    await hand();
+
+    expect(sendsOf(stub)).toEqual([]);
+  });
+
+  it('does not count an answer that arrives after the child withdrew its question', async () => {
+    const { passedId } = await passedUp(ownedBy('agent'), []);
+    const withdrawal = aDelivery({ contentType: WITHDRAWAL_CONTENT_TYPE, payload: { questionId: CHILD_QUESTION } });
+    await thenFleet({ whoami: ownedBy('agent'), deliveries: [withdrawal] });
+    await hand();
+    const stub = await thenFleet({ whoami: ownedBy('agent'), deliveries: [ownerAnswer(passedId)] });
+
+    await hand();
+
+    expect(sendsOf(stub)).toEqual([]);
+  });
+
+  it('relays one answer only: a second answer to the same passed question is not counted', async () => {
+    const { passedId } = await passedUp(ownedBy('agent'), []);
+    await thenFleet({ whoami: ownedBy('agent'), deliveries: [ownerAnswer(passedId)] });
+    await hand();
+    const stub = await thenFleet({ whoami: ownedBy('agent'), deliveries: [ownerAnswer(passedId, { payload: { option: 2 } })] });
+
+    await hand();
+
+    expect(sendsOf(stub)).toEqual([]);
+  });
+});
+
+describe('decidedBy names the owner or a ship above it (4.1 check 4)', () => {
+  const decidedAbove = (name: string) => ({ approval: { requestId: REQUEST_ID, decidedBy: { kind: 'agent', name }, chain: ['builder', 'scout', 'lead', 'chief'] } });
+
+  it('relays an answer decided by a ship the chain lists after the owner', async () => {
+    const { passedId } = await passedUp(ownedBy('agent'), []);
+    const stub = await thenFleet({ whoami: ownedBy('agent'), deliveries: [ownerAnswer(passedId, { payload: decidedAbove('chief') })] });
+
+    await hand();
+
+    expect(sendsOf(stub)[0]?.payload).toMatchObject({ approval: { decidedBy: { kind: 'agent', name: 'chief' }, chain: ['builder', 'scout', 'lead', 'chief'] } });
+  });
+
+  it('does not count an answer that names the asking child as its decider', async () => {
+    const { passedId } = await passedUp(ownedBy('agent'), []);
+    const stub = await thenFleet({ whoami: ownedBy('agent'), deliveries: [ownerAnswer(passedId, { payload: decidedAbove('builder') })] });
+
+    await hand();
+
+    expect(sendsOf(stub)).toEqual([]);
+  });
+
+  it('does not count an answer that names the relaying ship itself as its decider', async () => {
+    const { passedId } = await passedUp(ownedBy('agent'), []);
+    const stub = await thenFleet({ whoami: ownedBy('agent'), deliveries: [ownerAnswer(passedId, { payload: decidedAbove('scout') })] });
+
+    await hand();
+
+    expect(sendsOf(stub)).toEqual([]);
+  });
+
+  it('does not count an answer whose chain only shares a prefix of a name with the chain sent up', async () => {
+    const { passedId } = await passedUp(ownedBy('agent'), []);
+    const stub = await thenFleet({
+      whoami: ownedBy('agent'),
+      deliveries: [ownerAnswer(passedId, { payload: { approval: { requestId: REQUEST_ID, decidedBy: { kind: 'person' }, chain: ['builder', 'scouting', 'lead'] } } })],
+    });
+
+    await hand();
+
+    expect(sendsOf(stub)).toEqual([]);
+  });
+});
+
+describe("the relay's owner changes while the passed question is open (4.4)", () => {
+  it('withdraws the passed question at the former owner and passes the request afresh to the new owner', async () => {
+    const { passedId } = await passedUp(ownedBy('agent'), []);
+    const stub = await thenFleet({ whoami: ownedAfterChange('person'), deliveries: [ownerAnswer(passedId)] });
+
+    await hand();
+
+    const sends = sendsOf(stub);
+    expect(sends).toHaveLength(1);
+    expect(sends[0]).toMatchObject({ selector: { shipId: FORMER_OWNER_ID }, contentType: WITHDRAWAL_CONTENT_TYPE });
+    expect(withdrawalSchema.parse(sends[0]?.payload)).toEqual({ questionId: passedId });
+    const asked = askInputSchema.parse(bodiesTo(stub, ASK_PATH)[0]);
+    expect(asked.selector).toEqual({ kind: 'ship', shipId: NEW_OWNER_ID });
+    expect(asked.id).not.toBe(passedId);
+    expect(approvalRequestSchema.parse(asked.approval)).toEqual({ ...request, chain: ['builder', 'scout'] });
+  });
+
+  it('withdraws the passed question and answers the child with the no-person denial when the new root is argo', async () => {
+    const { passedId } = await passedUp(ownedBy('agent'), []);
+    const stub = await thenFleet({ whoami: ownedAfterChange('argo'), deliveries: [ownerAnswer(passedId)] });
+
+    await hand();
+
+    const sends = sendsOf(stub);
+    expect(sends.map((send) => send.contentType)).toEqual([WITHDRAWAL_CONTENT_TYPE, ANSWER_CONTENT_TYPE]);
+    expect(sends[1]).toMatchObject({ selector: { shipId: CHILD_ID }, inReplyTo: CHILD_MESSAGE });
+    expect(sends[1]?.payload).toMatchObject({ questionId: CHILD_QUESTION, option: 3, note: "no person at the root of this ship's owner chain: nobody is asked" });
+    expect(bodiesTo(stub, ASK_PATH)).toEqual([]);
+  });
+
+  it('counts the new owner answering the question passed afresh', async () => {
+    const { passedId } = await passedUp(ownedBy('agent'), []);
+    const repassing = await thenFleet({ whoami: ownedAfterChange('person'), deliveries: [ownerAnswer(passedId)] });
+    await hand();
+    const freshId = askInputSchema.parse(bodiesTo(repassing, ASK_PATH)[0]).id;
+    const stub = await thenFleet({
+      whoami: ownedAfterChange('person'),
+      deliveries: [ownerAnswer(freshId, { overrides: { senderShipId: NEW_OWNER_ID, senderName: 'chief', inReplyTo: 'msg_01m3tbfspe96yf1rnr4ank9h1m' } })],
+    });
+
+    await hand();
+
+    expect(sendsOf(stub)[0]?.payload).toMatchObject({ questionId: CHILD_QUESTION, option: 1, approval: { decidedBy: { kind: 'agent', name: 'chief' } } });
+  });
+});
+
+describe('pass checks the request is still open and the root afresh (4.4)', () => {
+  it('refuses to pass a request the child withdrew, and asks nobody', async () => {
+    const withdrawal = aDelivery({ contentType: WITHDRAWAL_CONTENT_TYPE, payload: { questionId: CHILD_QUESTION } });
+    fleet = await crewed(ownedBy('agent'), [aDelivery({ contentType: QUESTION_CONTENT_TYPE, payload: childQuestion, overrides: { messageId: CHILD_MESSAGE } }), withdrawal]);
+    await hand();
+    clearStore();
+    await hand();
+    clearStore();
+
+    const result = await run({ script: 'aeolus-ask.sh', args: ['pass', CHILD_QUESTION] });
+
+    expect(result.status).toBe(2);
+    expect(bodiesTo(fleet, ASK_PATH)).toEqual([]);
+  });
+
+  it('answers the child with the no-person denial when its root reads argo now, and asks nobody', async () => {
+    fleet = await crewed(ownedBy('agent', 'argo'), [aDelivery({ contentType: QUESTION_CONTENT_TYPE, payload: childQuestion, overrides: { messageId: CHILD_MESSAGE } })]);
+    await hand();
+    clearStore();
+
+    await run({ script: 'aeolus-ask.sh', args: ['pass', CHILD_QUESTION] });
+
+    expect(bodiesTo(fleet, ASK_PATH)).toEqual([]);
+    expect(sendsOf(fleet)[0]?.payload).toMatchObject({ questionId: CHILD_QUESTION, option: 3, approval: { decidedBy: { kind: 'agent', name: 'scout' } } });
+  });
+});
+
+describe('a relay the fleet does not take is kept to be relayed again', () => {
+  it('neither acknowledges an answer whose relay failed, nor shows it to the session, and relays it at the next hand-over', async () => {
+    const { passedId } = await passedUp(ownedBy('agent'), []);
+    const answer = ownerAnswer(passedId);
+    const stub = await thenFleet({ whoami: ownedBy('agent'), deliveries: [answer, answer], sends: [unavailable, sent] });
+
+    const first = await hand();
+    expect(first.status).toBe(1);
+    expect(bodiesTo(stub, ACK_PATH)).toEqual([]);
+    await hand();
+
+    const relayed = sendsOf(stub).filter((send) => send.contentType === ANSWER_CONTENT_TYPE);
+    expect(relayed).toHaveLength(2);
+    expect(relayed[1]).toMatchObject({ selector: { shipId: CHILD_ID }, inReplyTo: CHILD_MESSAGE });
+    expect(bodiesTo(stub, ACK_PATH)).toHaveLength(1);
+  });
+
+  it('neither acknowledges a withdrawal whose relay failed, and relays it at the next hand-over', async () => {
+    const { passedId } = await passedUp(ownedBy('agent'), []);
+    const withdrawal = aDelivery({ contentType: WITHDRAWAL_CONTENT_TYPE, payload: { questionId: CHILD_QUESTION } });
+    const stub = await thenFleet({ whoami: ownedBy('agent'), deliveries: [withdrawal, withdrawal], sends: [unavailable, sent] });
+
+    await hand();
+    expect(bodiesTo(stub, ACK_PATH)).toEqual([]);
+    await hand();
+
+    const relayed = sendsOf(stub);
+    expect(relayed).toHaveLength(2);
+    expect(withdrawalSchema.parse(relayed[1]?.payload)).toEqual({ questionId: passedId });
+    expect(bodiesTo(stub, ACK_PATH)).toHaveLength(1);
+  });
+});
+
+describe('the pull receive path keeps and relays approval requests as the push path does', () => {
+  const receive = () => run({ script: 'aeolus-fleet.sh', args: ['receive'] });
+
+  it('lets the ship pass up an approval request it received with receive', async () => {
+    fleet = await thenFleet({ whoami: ownedBy('agent'), deliveries: [aDelivery({ contentType: QUESTION_CONTENT_TYPE, payload: childQuestion, overrides: { messageId: CHILD_MESSAGE } })] });
+    expect((await receive()).status).toBe(0);
+
+    const passed = await run({ script: 'aeolus-ask.sh', args: ['pass', CHILD_QUESTION] });
+
+    expect(passed.status).toBe(0);
+    expect(askInputSchema.parse(bodiesTo(fleet, ASK_PATH)[0]).selector).toEqual({ kind: 'ship', shipId: OWNER_ID });
+  });
+
+  it("relays the owner's answer it received with receive, acknowledges it, and leaves it out of what receive prints", async () => {
+    const { passedId } = await passedUp(ownedBy('agent'), []);
+    const stub = await thenFleet({ whoami: ownedBy('agent'), deliveries: [ownerAnswer(passedId)] });
+
+    const result = await receive();
+
+    expect(JSON.parse(result.stdout)).toEqual({ deliveries: [] });
+    expect(sendsOf(stub)[0]).toMatchObject({ selector: { shipId: CHILD_ID }, contentType: ANSWER_CONTENT_TYPE, inReplyTo: CHILD_MESSAGE });
+    expect(bodiesTo(stub, ACK_PATH)).toHaveLength(1);
+  });
+
+  it("relays the child's withdrawal it received with receive to the owner", async () => {
+    const { passedId } = await passedUp(ownedBy('agent'), []);
+    const other = aDelivery({ contentType: 'text/plain', payload: 'hello' });
+    const withdrawal = aDelivery({ contentType: WITHDRAWAL_CONTENT_TYPE, payload: { questionId: CHILD_QUESTION } });
+    const stub = await thenFleet({ whoami: ownedBy('agent'), deliveries: [other, withdrawal] });
+
+    const result = await receive();
+
+    expect(z.object({ deliveries: z.array(z.object({ deliveryId: z.string() })) }).parse(JSON.parse(result.stdout)).deliveries.map((delivery) => delivery.deliveryId)).toEqual([other.deliveryId]);
+    expect(withdrawalSchema.parse(sendsOf(stub)[0]?.payload)).toEqual({ questionId: passedId });
+  });
+});
