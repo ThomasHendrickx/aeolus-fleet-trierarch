@@ -1,0 +1,299 @@
+import { spawn } from 'node:child_process';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  ANSWER_CONTENT_TYPE,
+  QUESTION_CONTENT_TYPE,
+  WITHDRAWAL_CONTENT_TYPE,
+  approvalRequestSchema,
+  askInputSchema,
+  questionSchema,
+  withdrawalSchema,
+} from '@aeolus-fleet/common';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+
+import { startRoutedStubFleet, type StubAnswer, type StubFleet } from './stub-fleet.js';
+import { scriptEnvironment } from './script-environment.js';
+
+// An agent owner passes an approval request up (approval path design, section
+// 4.4): aeolus-ask.sh pass asks its own owner the same request with its name
+// added to the chain, and the plugin relays the owner's answer, or the
+// child's withdrawal, as the handover receives it.
+
+const SCRIPTS = fileURLToPath(new URL('../scripts/', import.meta.url));
+const CREW_TOKEN = 'aeolus_ct_v1_kept_out_of_sight';
+const SHIP_ID = 'shp_01m3tbfspe96yf1rnr4ank9h1a';
+const OWNER_ID = 'shp_01m3tbfspe96yf1rnr4ank9h1d';
+const CHILD_ID = 'shp_01m3tbfspe96yf1rnr4ank9h1g';
+const OTHER_ID = 'shp_01m3tbfspe96yf1rnr4ank9h1h';
+const CHILD_QUESTION = '5b0d6a1e-3c2f-4a7b-8d9e-0f1a2b3c4d5e';
+const CHILD_MESSAGE = 'msg_01m3tbfspe96yf1rnr4ank9h1c';
+const REQUEST_ID = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
+const OWNER_MESSAGE = 'msg_01m3tbfspe96yf1rnr4ank9h1j';
+const WHOAMI_PATH = '/api/v1/ship/whoami';
+const SEND_PATH = '/api/v1/ship/send';
+const ASK_PATH = '/api/v1/ship/ask';
+const ACK_PATH = '/api/v1/ship/ack';
+const sent: StubAnswer = { status: 200, body: { messageId: OWNER_MESSAGE } };
+const empty: StubAnswer = { status: 200, body: {} };
+const NO_WAITS = { AEOLUS_BUSY_WAITS: '0 0 0 0' };
+
+/** whoami of a ship whose owner is the given kind, under a person. */
+const ownedBy = (ownerKind: 'agent' | 'person', ownerRoot: 'person' | 'argo' = 'person'): StubAnswer => ({
+  status: 200,
+  body: { shipId: SHIP_ID, fleetId: 'flt_01m3tbfspe96yf1rnr4ank9h1e', name: 'scout', type: 'reviewer', ownerShipId: OWNER_ID, ownerName: 'lead', ownerKind, ownerRoot },
+});
+
+const request = {
+  requestId: REQUEST_ID,
+  ship: { id: CHILD_ID, name: 'builder' },
+  action: { harness: 'claude-code', tool: 'Bash', input: { command: 'rm -rf build' }, cutBytes: 0 },
+  why: { task: null },
+  trigger: { kind: 'harness-permission' },
+  chain: ['builder'],
+};
+const childQuestion = {
+  id: CHILD_QUESTION,
+  title: 'Approve: Run `rm -rf build` (ship builder)',
+  context: 'builder wants to run rm -rf build',
+  options: [
+    { key: 1, label: 'Allow once', detail: 'This exact action, one time.' },
+    { key: 2, label: 'Allow for this session', detail: 'This exact action, until released.' },
+    { key: 3, label: 'Deny', detail: 'Refuse.' },
+  ],
+  pick: { option: 3, why: 'Nothing runs without your yes.' },
+  approval: request,
+};
+
+let deliveryCount = 0;
+/** A delivery as the fleet's push receive answers it. */
+function aDelivery(contentType: string, payload: unknown, overrides: Record<string, unknown> = {}) {
+  deliveryCount += 1;
+  return {
+    deliveryId: `dlv_01m4rb7cq8m6d0x3ycsn1f4${String(deliveryCount).padStart(3, '0')}`,
+    messageId: `msg_01m4rb7cq8m6d0x3ycsn1f4${String(deliveryCount).padStart(3, '0')}`,
+    senderShipId: CHILD_ID,
+    senderName: 'builder',
+    senderType: 'implementer',
+    recipient: { kind: 'ship', shipId: SHIP_ID },
+    payload: JSON.stringify(payload),
+    contentType,
+    model: 'claude-opus-5-5',
+    inReplyTo: null,
+    sentAt: '2026-12-01T10:00:00.000Z',
+    attempts: 1,
+    ...overrides,
+  };
+}
+const receiving = (delivery: unknown): StubAnswer => ({ status: 200, body: { deliveries: [delivery] } });
+
+let data: string;
+let folder: string;
+let home: string;
+let fleet: StubFleet | undefined;
+
+beforeEach(() => {
+  data = mkdtempSync(join(tmpdir(), 'aeolus-data-'));
+  home = mkdtempSync(join(tmpdir(), 'aeolus-home-'));
+  folder = mkdtempSync(join(tmpdir(), 'aeolus-folder-'));
+});
+
+afterEach(async () => {
+  await fleet?.close();
+  fleet = undefined;
+  for (const path of [data, home, folder]) rmSync(path, { recursive: true, force: true });
+});
+
+function run(script: string, args: string[], stdin = ''): Promise<{ status: number | null; stdout: string }> {
+  const child = spawn('bash', [join(SCRIPTS, script), ...args], { env: scriptEnvironment({ HOME: home, AEOLUS_FOLDER: folder, AEOLUS_DATA: data, ...NO_WAITS }) });
+  child.stdin.end(stdin);
+  let stdout = '';
+  child.stdout.on('data', (chunk: Buffer) => {
+    stdout += chunk.toString('utf8');
+  });
+  return new Promise((resolve) => {
+    child.on('close', (status) => {
+      resolve({ status, stdout });
+    });
+  });
+}
+
+/** The session ended its turn: what the store holds is gone, as the handled messages are. */
+function clearStore(): void {
+  const crews = join(home, '.aeolus', 'crews', 'claude-code');
+  for (const name of readdirSync(crews).filter((entry) => entry.endsWith('.store'))) rmSync(join(crews, name), { recursive: true, force: true });
+}
+
+/** A crewed folder whose fleet answers whoami as given, and whose push receive hands these deliveries over, one per call. */
+async function crewed(whoami: StubAnswer, deliveries: readonly unknown[]): Promise<StubFleet> {
+  const started = await startRoutedStubFleet({
+    [WHOAMI_PATH]: [whoami],
+    [SEND_PATH]: [sent],
+    [ASK_PATH]: [sent],
+    [ACK_PATH]: [empty],
+    '/api/v1/ship/handed': [{ status: 200, body: { state: 'handed' } }],
+    '/api/v1/ship/pushReceive': deliveries.map(receiving),
+  });
+  expect((await run('aeolus-identity.sh', ['write', started.url, SHIP_ID, 'scout'], CREW_TOKEN)).status).toBe(0);
+  return started;
+}
+
+const bodiesTo = (stub: StubFleet, path: string): unknown[] => stub.calls.filter((call) => call.path === path).map((call) => JSON.parse(call.body) as unknown);
+
+const sendInput = z.object({
+  selector: z.object({ kind: z.literal('ship'), shipId: z.string() }),
+  contentType: z.string(),
+  payload: z.string().transform((text): unknown => JSON.parse(text)),
+  inReplyTo: z.string().optional(),
+  model: z.string().optional(),
+});
+
+/** The sends the stub received, as parsed. */
+const sendsOf = (stub: StubFleet) => bodiesTo(stub, SEND_PATH).map((body) => sendInput.parse(body));
+
+/** The approval question reaches the session as an ordinary message, then the session passes it up. */
+async function passedUp(whoami: StubAnswer, later: readonly unknown[]): Promise<{ stub: StubFleet; passedId: string }> {
+  const stub = await crewed(whoami, [aDelivery(QUESTION_CONTENT_TYPE, childQuestion, { messageId: CHILD_MESSAGE }), ...later]);
+  fleet = stub;
+  expect((await run('aeolus-push.sh', ['hand'])).status).toBe(0);
+  clearStore();
+  const passed = await run('aeolus-ask.sh', ['pass', CHILD_QUESTION, '--model', 'claude-opus-5-5']);
+  expect(passed.status).toBe(0);
+  return { stub, passedId: askInputSchema.parse(bodiesTo(stub, ASK_PATH)[0]).id };
+}
+
+describe('aeolus-ask.sh pass', () => {
+  it("asks the ship's own owner the same request, with its own name added to the chain, under a question uuid of its own", async () => {
+    const { stub, passedId } = await passedUp(ownedBy('agent'), []);
+
+    const input = askInputSchema.parse(bodiesTo(stub, ASK_PATH)[0]);
+    expect(input.selector).toEqual({ kind: 'ship', shipId: OWNER_ID });
+    expect(input.model).toBe('claude-opus-5-5');
+    const { selector: _selector, ...question } = input;
+    void _selector;
+    expect(questionSchema.parse(question)).toMatchObject({ title: childQuestion.title, context: childQuestion.context, options: childQuestion.options, pick: childQuestion.pick });
+    expect(passedId).not.toBe(CHILD_QUESTION);
+    expect(approvalRequestSchema.parse(question.approval)).toEqual({ ...request, chain: ['builder', 'scout'] });
+  });
+
+  it('refuses a question it never received, and sends nothing', async () => {
+    fleet = await crewed(ownedBy('agent'), []);
+
+    const result = await run('aeolus-ask.sh', ['pass', CHILD_QUESTION]);
+
+    expect(result.status).toBe(2);
+    expect(bodiesTo(fleet, ASK_PATH)).toEqual([]);
+  });
+});
+
+describe('the owner answers a passed request', () => {
+  const answerFrom = (passedId: string, overrides: Record<string, unknown> = {}, payload: Record<string, unknown> = {}) =>
+    aDelivery(ANSWER_CONTENT_TYPE, { questionId: passedId, option: 1, note: 'go ahead', ...payload }, { senderShipId: OWNER_ID, senderName: 'lead', senderType: 'orchestrator', inReplyTo: OWNER_MESSAGE, ...overrides });
+
+  /** The passed question's uuid is not known before it is asked, so the answer is built once it is. */
+  async function answered(whoami: StubAnswer, answer: (passedId: string) => unknown) {
+    const stub = await crewed(whoami, [aDelivery(QUESTION_CONTENT_TYPE, childQuestion, { messageId: CHILD_MESSAGE })]);
+    fleet = stub;
+    await run('aeolus-push.sh', ['hand']);
+    clearStore();
+    await run('aeolus-ask.sh', ['pass', CHILD_QUESTION, '--model', 'claude-opus-5-5']);
+    const passedId = askInputSchema.parse(bodiesTo(stub, ASK_PATH)[0]).id;
+    await stub.close();
+    fleet = await startRoutedStubFleet({
+      [WHOAMI_PATH]: [whoami],
+      [SEND_PATH]: [sent],
+      [ACK_PATH]: [empty],
+      '/api/v1/ship/handed': [{ status: 200, body: { state: 'handed' } }],
+      '/api/v1/ship/pushReceive': [receiving(answer(passedId))],
+    });
+    expect((await run('aeolus-identity.sh', ['write', fleet.url, SHIP_ID, 'scout'], CREW_TOKEN)).status).toBe(0);
+    return { passedId, hand: () => run('aeolus-push.sh', ['hand']) };
+  }
+
+  it('relays it to the child as its answer, with the option, the note and the agent that decided', async () => {
+    const { hand } = await answered(ownedBy('agent'), (passedId) => answerFrom(passedId));
+
+    const result = await hand();
+
+    expect(result.status).toBe(1);
+    const sends = sendsOf(fleet as StubFleet);
+    expect(sends).toHaveLength(1);
+    expect(sends[0]).toMatchObject({ selector: { shipId: CHILD_ID }, contentType: ANSWER_CONTENT_TYPE, inReplyTo: CHILD_MESSAGE });
+    expect(sends[0]?.payload).toEqual({
+      questionId: CHILD_QUESTION,
+      option: 1,
+      note: 'go ahead',
+      approval: { requestId: REQUEST_ID, decidedBy: { kind: 'agent', name: 'lead' }, chain: ['builder', 'scout'] },
+    });
+    expect(bodiesTo(fleet as StubFleet, ACK_PATH)).toHaveLength(1);
+  });
+
+  it('relays a person owner answer as decided by a person, never named', async () => {
+    const { hand } = await answered(ownedBy('person'), (passedId) => answerFrom(passedId));
+
+    await hand();
+
+    expect(sendsOf(fleet as StubFleet)[0]?.payload).toMatchObject({ approval: { decidedBy: { kind: 'person' } } });
+  });
+
+  it('does not count an answer from a ship that is not its owner, and relays nothing', async () => {
+    const { hand } = await answered(ownedBy('agent'), (passedId) => answerFrom(passedId, { senderShipId: OTHER_ID, senderName: 'stranger' }));
+
+    await hand();
+
+    expect(sendsOf(fleet as StubFleet)).toEqual([]);
+  });
+
+  it('does not count an answer to another request id', async () => {
+    const { hand } = await answered(ownedBy('agent'), (passedId) =>
+      answerFrom(passedId, {}, { approval: { requestId: '11111111-2222-4333-8444-555555555555', decidedBy: { kind: 'person' }, chain: ['builder', 'scout'] } }),
+    );
+
+    await hand();
+
+    expect(sendsOf(fleet as StubFleet)).toEqual([]);
+  });
+
+  it('answers the child with a denial when no person is at the root, deciding itself', async () => {
+    const { hand } = await answered(ownedBy('agent', 'argo'), (passedId) => answerFrom(passedId));
+
+    await hand();
+
+    expect(sendsOf(fleet as StubFleet)[0]?.payload).toMatchObject({
+      questionId: CHILD_QUESTION,
+      option: 3,
+      note: "no person at the root of this ship's owner chain: nobody is asked",
+      approval: { decidedBy: { kind: 'agent', name: 'scout' } },
+    });
+  });
+});
+
+describe('the child withdraws a passed request', () => {
+  it('withdraws the passed question at the owner it went to', async () => {
+    const withdrawal = aDelivery(WITHDRAWAL_CONTENT_TYPE, { questionId: CHILD_QUESTION });
+    const { stub, passedId } = await passedUp(ownedBy('agent'), []);
+    await stub.close();
+    fleet = await startRoutedStubFleet({
+      [WHOAMI_PATH]: [ownedBy('agent')],
+      [SEND_PATH]: [sent],
+      [ACK_PATH]: [empty],
+      '/api/v1/ship/handed': [{ status: 200, body: { state: 'handed' } }],
+      '/api/v1/ship/pushReceive': [receiving(withdrawal)],
+    });
+    expect((await run('aeolus-identity.sh', ['write', fleet.url, SHIP_ID, 'scout'], CREW_TOKEN)).status).toBe(0);
+    clearStore();
+
+    const result = await run('aeolus-push.sh', ['hand']);
+
+    expect(result.status).toBe(1);
+    const sends = sendsOf(fleet);
+    expect(sends).toHaveLength(1);
+    expect(sends[0]).toMatchObject({ selector: { shipId: OWNER_ID }, contentType: WITHDRAWAL_CONTENT_TYPE });
+    expect(withdrawalSchema.parse(sends[0]?.payload)).toEqual({ questionId: passedId });
+    expect(bodiesTo(fleet, ACK_PATH)).toHaveLength(1);
+  });
+});
