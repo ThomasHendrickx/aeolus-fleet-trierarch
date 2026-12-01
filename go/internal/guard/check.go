@@ -52,7 +52,9 @@ type Checker struct {
 	Activity ActivityLog
 	Now      func() time.Time
 	// Home is the session's home folder, for ~ in shell words.
-	Home     string
+	Home string
+	// Tmp is the session's TMPDIR, for $TMPDIR in shell words; empty when it sets none.
+	Tmp      string
 	Boundary Boundary
 	// Protected are absolute globs of the guard's own files, its rules and
 	// the harness's settings: no call writes them, whatever the rules.
