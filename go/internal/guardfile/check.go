@@ -48,25 +48,29 @@ type Sets struct {
 
 // Sets reads the sets of the rules kept for the ship. Rules not kept are an
 // error, so guard check fails closed before they arrive.
-func (s Sets) Sets(ctx context.Context) ([]json.RawMessage, error) {
+func (s Sets) Sets(ctx context.Context) (guard.RuleAssignment, error) {
 	text, err := s.Store.Read(ctx, s.ShipID)
 	if err != nil {
-		return nil, err
+		return guard.RuleAssignment{}, err
 	}
 	if text == nil {
-		return nil, errors.New("no guard rules kept")
+		return guard.RuleAssignment{}, errors.New("no guard rules kept")
 	}
 	var kept struct {
-		ShipID string            `json:"shipId"`
-		Sets   []json.RawMessage `json:"sets"`
+		ShipID                string            `json:"shipId"`
+		Sets                  []json.RawMessage `json:"sets"`
+		OversightGraceSeconds int               `json:"oversightGraceSeconds"`
 	}
 	if err := json.Unmarshal(text, &kept); err != nil {
-		return nil, fmt.Errorf("decode guard rules: %w", err)
+		return guard.RuleAssignment{}, fmt.Errorf("decode guard rules: %w", err)
 	}
 	if kept.ShipID != s.ShipID || kept.Sets == nil {
-		return nil, fmt.Errorf("guard rules do not belong to ship %s", s.ShipID)
+		return guard.RuleAssignment{}, fmt.Errorf("guard rules do not belong to ship %s", s.ShipID)
 	}
-	return kept.Sets, nil
+	if len(kept.Sets) > 0 && kept.OversightGraceSeconds <= 0 {
+		return guard.RuleAssignment{}, errors.New("no oversight grace kept with the rules")
+	}
+	return guard.RuleAssignment{Sets: kept.Sets, OversightGraceSeconds: kept.OversightGraceSeconds}, nil
 }
 
 // refusalsFile is where a ship's refusals are kept in its guard folder.

@@ -61,6 +61,10 @@ func (k *Keeper) Accept(ctx context.Context, sender string, payload string) (Out
 			return Refused, fmt.Errorf("%w: settings version is older than the stored rules", ErrRefused)
 		}
 		if incoming.SettingsVersion == held.SettingsVersion {
+			hadGrace := held.OversightGraceSeconds != 0
+			if !hadGrace {
+				held.OversightGraceSeconds = incoming.OversightGraceSeconds
+			}
 			previous, err := json.Marshal(held)
 			if err != nil {
 				return 0, fmt.Errorf("encode stored guard rules: %w", err)
@@ -68,7 +72,9 @@ func (k *Keeper) Accept(ctx context.Context, sender string, payload string) (Out
 			if !bytes.Equal(text, previous) {
 				return Refused, fmt.Errorf("%w: settings version already has other rules", ErrRefused)
 			}
-			return Unchanged, nil
+			if hadGrace {
+				return Unchanged, nil
+			}
 		}
 	}
 	if err := k.Store.Write(ctx, incoming.ShipID, text); err != nil {
@@ -93,7 +99,7 @@ func (k *Keeper) current(ctx context.Context, shipID string) (Assignment, bool, 
 	if text == nil {
 		return Assignment{}, false, nil
 	}
-	held, err := Read(string(text), k.Identity)
+	held, err := read(string(text), k.Identity, false)
 	if err != nil {
 		return Assignment{}, false, fmt.Errorf("stored guard rules for %s: %w", shipID, err)
 	}

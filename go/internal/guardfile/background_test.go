@@ -26,9 +26,10 @@ func backgroundPayload(rules string) string {
 
 func answerTo(t *testing.T, guards, command string) guard.Answer {
 	t.Helper()
+	now := func() time.Time { return time.Date(2026, 11, 24, 21, 0, 0, 0, time.UTC) }
 	checker := guard.Checker{
 		Sets: Sets{Store: Store{Guards: guards}, ShipID: shipID}, Links: noLinks{}, Refusals: noRefusals{},
-		Now:      func() time.Time { return time.Date(2026, 11, 24, 21, 0, 0, 0, time.UTC) },
+		Now: now, LastFleetAnswer: now,
 		Home:     "/home/crew",
 		Boundary: guard.Boundary{ShipFolder: "/home/crew/ships/shp_1", Repositories: []string{"/home/crew/ships/shp_1/repositories/main"}},
 	}

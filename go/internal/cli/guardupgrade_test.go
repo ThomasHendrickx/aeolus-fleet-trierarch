@@ -22,8 +22,7 @@ func TestGuardCheckRequiresRefreshedRulesAfterUpgrade(t *testing.T) {
 		Identity: guardrules.Identity{FleetID: fleetID, PluginShipID: pluginID},
 		Store:    guardfile.Store{Guards: at.Guard},
 	}
-	refreshed := strings.Replace(legacy, `"sets":`, `"oversightGraceSeconds":30,"sets":`, 1)
-	if outcome, err := keeper.Accept(t.Context(), pluginID, refreshed); err != nil || outcome != guardrules.Applied {
+	if outcome, err := keeper.Accept(t.Context(), pluginID, noPublishRules); err != nil || outcome != guardrules.Applied {
 		t.Fatalf("accept refreshed assignment = %v, %v, want applied", outcome, err)
 	}
 	if _, stderr, code := guardCheck(machine, guardedShip, call); code != 0 || stderr != "" {

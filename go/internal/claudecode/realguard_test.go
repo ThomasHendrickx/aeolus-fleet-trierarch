@@ -132,7 +132,10 @@ func aRealGuardedSession(t *testing.T, sets string) realGuardedSession {
 	if err := (state.File{Path: at.State}).Save(crewed); err != nil {
 		t.Fatal(err)
 	}
-	rules := `{"fleetId":"flt_01m3tb1zgr5h2ffee12xnch8sv","pluginShipId":"shp_01m6jyczpnpp5c0vxh54c966cz","shipId":"` + realGuardShip + `","settingsVersion":1,"sets":` + sets + `}`
+	if err := (&state.FleetReachability{Path: at.FleetLastReached}).Record(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	rules := `{"fleetId":"flt_01m3tb1zgr5h2ffee12xnch8sv","pluginShipId":"shp_01m6jyczpnpp5c0vxh54c966cz","shipId":"` + realGuardShip + `","settingsVersion":1,"oversightGraceSeconds":300,"sets":` + sets + `}`
 	if err := (guardfile.Store{Guards: at.Guard}).Write(context.Background(), realGuardShip, []byte(rules)); err != nil {
 		t.Fatal(err)
 	}

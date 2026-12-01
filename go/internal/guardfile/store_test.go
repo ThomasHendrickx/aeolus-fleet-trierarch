@@ -17,7 +17,7 @@ import (
 const (
 	shipID   = "shp_01m6jyczpnpp5c0vxh54c966cy"
 	pluginID = "shp_01m6jyczpnpp5c0vxh54c966cz"
-	payload  = `{"fleetId":"flt_01m3tb1zgr5h2ffee12xnch8sv","pluginShipId":"shp_01m6jyczpnpp5c0vxh54c966cz","shipId":"shp_01m6jyczpnpp5c0vxh54c966cy","settingsVersion":3,"sets":[{"name":"no-push","repository":"fleet/rules","commit":"8d41e079bd56801e1e2acf18f094c22ade5ec8a9","file":"no-push.yaml","floor":true,"rules":{"git":{"deny":["push"]}}}]}`
+	payload  = `{"fleetId":"flt_01m3tb1zgr5h2ffee12xnch8sv","pluginShipId":"shp_01m6jyczpnpp5c0vxh54c966cz","shipId":"shp_01m6jyczpnpp5c0vxh54c966cy","settingsVersion":3,"oversightGraceSeconds":30,"sets":[{"name":"no-push","repository":"fleet/rules","commit":"8d41e079bd56801e1e2acf18f094c22ade5ec8a9","file":"no-push.yaml","floor":true,"rules":{"git":{"deny":["push"]}}}]}`
 )
 
 func aKeeper(root string) *guardrules.Keeper {

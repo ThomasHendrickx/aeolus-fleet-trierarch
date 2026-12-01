@@ -144,7 +144,7 @@ func TestConcurrentDeliveriesNeverReplaceNewerRulesWithOlderRules(t *testing.T) 
 
 func TestOversightGraceIsKeptWithTheRules(t *testing.T) {
 	store := &memoryRules{}
-	payload := strings.TrimSuffix(anAssignment(3), "}") + `,"oversightGraceSeconds":30}`
+	payload := anAssignment(3)
 	if outcome, err := aKeeper(store).Accept(context.Background(), pluginID, payload); err != nil || outcome != Applied {
 		t.Fatalf("accept rules with a grace period = %v, %v, want applied", outcome, err)
 	}
