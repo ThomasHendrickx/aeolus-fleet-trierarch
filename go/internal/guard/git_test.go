@@ -98,7 +98,7 @@ func TestAGitCommandWithoutADeniedActionRuns(t *testing.T) {
 func TestAPushIsNoForcePush(t *testing.T) {
 	checker, _ := aChecker(aSet("git", "abcdef1", `{"git":{"deny":["force-push","delete-branch"]}}`))
 
-	allowed(t, checker, aShellCall("git push -u origin main"))
+	allowed(t, checker, aShellCall("git push -u origin HEAD:refs/heads/main"))
 }
 
 func TestAGitAliasIsResolved(t *testing.T) {

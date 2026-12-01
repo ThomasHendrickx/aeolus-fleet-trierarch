@@ -62,14 +62,19 @@ func oneOf(values ...string) schema {
 }
 
 var (
-	nonempty    = text(func(value string) bool { return value != "" })
-	literal     = text(func(string) bool { return true })
-	namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
-	name        = text(func(value string) bool { return len(value) <= 100 && namePattern.MatchString(value) })
-	command     = object(map[string]schema{"command": nonempty, "args": array(literal)}, "command")
-	commands    = object(map[string]schema{"allow": array(command), "deny": array(command)})
-	git         = object(map[string]schema{"deny": array(oneOf("push", "force-push", "skip-hooks", "rewrite-history", "delete-branch", "change-remote", "change-config"))})
-	writePath   = text(func(value string) bool {
+	nonempty        = text(func(value string) bool { return value != "" })
+	literal         = text(func(string) bool { return true })
+	namePattern     = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
+	name            = text(func(value string) bool { return len(value) <= 100 && namePattern.MatchString(value) })
+	command         = object(map[string]schema{"command": nonempty, "args": array(literal)}, "command")
+	commands        = object(map[string]schema{"allow": array(command), "deny": array(command)})
+	pushDestination = object(map[string]schema{"remote": nonempty, "branch": nonempty}, "remote", "branch")
+	push            = object(map[string]schema{"allow": array(pushDestination), "deny": array(pushDestination)})
+	git             = object(map[string]schema{
+		"deny": array(oneOf("push", "force-push", "skip-hooks", "rewrite-history", "delete-branch", "change-remote", "change-config")),
+		"push": push,
+	})
+	writePath = text(func(value string) bool {
 		return value != "" && !path.IsAbs(value) && !slices.Contains(strings.Split(value, "/"), "..")
 	})
 	writePaths = object(map[string]schema{"allow": array(writePath), "deny": array(writePath)})

@@ -38,9 +38,22 @@ type CommandRule struct {
 	Args    []string `json:"args"`
 }
 
-// GitRules deny git actions from the closed list of 4.1.
+// GitRules deny git actions and constrain push destinations.
 type GitRules struct {
-	Deny []string `json:"deny"`
+	Deny []string  `json:"deny"`
+	Push PushRules `json:"push"`
+}
+
+// PushRules deny matching destinations and require a match when Allow is nonempty.
+type PushRules struct {
+	Allow []PushDestination `json:"allow"`
+	Deny  []PushDestination `json:"deny"`
+}
+
+// PushDestination names a remote and a branch. In a rule, both are globs.
+type PushDestination struct {
+	Remote string `json:"remote"`
+	Branch string `json:"branch"`
 }
 
 // PathRules narrow where writes go, as globs relative to the ship's repositories.
