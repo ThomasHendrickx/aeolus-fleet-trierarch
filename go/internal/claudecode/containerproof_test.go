@@ -11,13 +11,16 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/guard"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/guardfile"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/paths"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/reconciler"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/state"
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/workspace"
 )
 
 // aProofContainer is a container the guard proof runs its session in: it keeps what it was given and what the scratch home held
@@ -196,5 +199,67 @@ func TestInAContainerASessionStartsWhenItsHookRefusesAfterCurlsOwnLine(t *testin
 
 	if err := harness.Launch(anEntry(t), true, "launch-1"); err != nil || len(running.started) != 1 {
 		t.Fatalf("Launch = %v, started %d, want it started on the refusal", err, len(running.started))
+	}
+}
+
+func TestInContainersAGuardProofsShipFolderIsNoStrayOfAPassWhileItRuns(t *testing.T) {
+	ships := t.TempDir()
+	var listed []string
+	var listErr error
+	var entry reconciler.Entry
+	run := func(ctx context.Context, at paths.Paths, given reconciler.Entry, port int, env map[string]string, command []string) (int, error) {
+		entry = given
+		listed, listErr = (workspace.Places{Root: ships}).FoldersUnderRoot()
+		return 0, nil
+	}
+
+	_ = GuardProof{Program: "/opt/aeolus/aeolus-trierarch", Version: "image", InContainer: run, Ships: ships}.Run(context.Background(), "claude")
+
+	if listErr != nil || entry.ShipFolder == "" {
+		t.Fatalf("listed %q, %v for %+v, want the folders under the place of ships while the proof ran", listed, listErr, entry)
+	}
+	for _, folder := range listed {
+		if folder == entry.ShipFolder || strings.HasPrefix(folder, entry.ShipFolder+"/") {
+			t.Fatalf("a pass lists %s while the proof runs in %s, want no stray of the running proof", folder, entry.ShipFolder)
+		}
+	}
+}
+
+func TestInContainersTwoGuardProofsAtOnceEachRunInAScratchShipOfItsOwn(t *testing.T) {
+	ships := t.TempDir()
+	var mu sync.Mutex
+	entries := []reconciler.Entry{}
+	both := make(chan struct{})
+	run := func(ctx context.Context, at paths.Paths, entry reconciler.Entry, port int, env map[string]string, command []string) (int, error) {
+		mu.Lock()
+		entries = append(entries, entry)
+		if len(entries) == 2 {
+			close(both)
+		}
+		mu.Unlock()
+		select {
+		case <-both:
+		case <-time.After(5 * time.Second):
+		}
+		if _, err := os.Stat(entry.Folder); err != nil {
+			return 0, err
+		}
+		return 0, nil
+	}
+	proof := GuardProof{Program: "/opt/aeolus/aeolus-trierarch", Version: "image", InContainer: run, Ships: ships}
+	causes := make(chan string, 2)
+
+	for range 2 {
+		go func() { causes <- proofCause(proof.Run(context.Background(), "claude")) }()
+	}
+
+	for range 2 {
+		// The fake runs no Claude Code, so each proof fails on the calls it did not make, never on its folder taken by the other.
+		if cause := <-causes; cause != "claude code did not make the proof's calls" {
+			t.Fatalf("a proof failed with %q, want each to reach its own session's calls", cause)
+		}
+	}
+	if len(entries) != 2 || entries[0].ShipID == entries[1].ShipID || entries[0].ShipFolder == entries[1].ShipFolder {
+		t.Fatalf("the proofs ran for %+v, want two scratch ships, each in its own ship's folder", entries)
 	}
 }
