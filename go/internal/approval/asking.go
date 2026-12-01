@@ -10,17 +10,39 @@ import (
 // repliesPerRun is how many answers one run takes out of the plugin's store at most.
 const repliesPerRun = 10
 
-// Run asks the owner for every request the ship has not sent, then takes the answers to those it sent (approval path 4.3). The run pass
-// calls it for each running ship, never while a call waits.
+// Run reads whoami as the ship, then asks the owner for every request the ship has not sent, withdraws and asks afresh every request
+// sent to a former owner, ends every request not asked when no person is at the root, and takes the answers to those sent (approval path
+// 4.3). It reads whoami at its first run after a start and at every run while a request is open, as the trierarch sees no owner change
+// of an ancestor. The run pass calls it for each running ship, never while a call waits.
 func (a *Approvals) Run(ctx context.Context, ship Ship) {
 	state, err := a.load(ship.ID)
 	if err != nil {
 		a.Log(err.Error())
 		return
 	}
+	if _, isRead := a.rootsRead.Load(ship.ID); isRead && len(state.Requests) == 0 {
+		return
+	}
+	owner, err := a.readRoot(ctx, ship.ID)
+	if err != nil {
+		// The fleet not answering whoami fails every send and leaves every answer in the store until a read succeeds.
+		for _, request := range state.Requests {
+			if request.MessageID == "" {
+				a.fail(ship, request, fmt.Errorf("whoami: %w", err))
+			}
+		}
+		a.Log(fmt.Sprintf("%s (%s): answers wait until whoami answers: %v", ship.Name, ship.ID, err))
+		return
+	}
+	a.rootsRead.Store(ship.ID, true)
 	for _, request := range state.Requests {
-		if request.MessageID == "" {
-			a.send(ctx, ship, request)
+		switch {
+		case owner.Root != RootPerson:
+			a.endNotAsked(ctx, ship, request)
+		case request.MessageID == "":
+			a.send(ctx, ship, request, owner)
+		case request.Question == nil || request.Question.OwnerID != owner.ShipID:
+			a.askAfresh(ctx, ship, request, owner)
 		}
 	}
 	for range repliesPerRun {
@@ -48,18 +70,9 @@ func (a *Approvals) load(ship string) (State, error) {
 	return state, nil
 }
 
-// send asks the direct owner whoami names now, with the request's question as built at its first send, so a retry is the same question
-// with the same key. No person at the root ends the request not asked.
-func (a *Approvals) send(ctx context.Context, ship Ship, request Request) {
-	owner, err := a.readRoot(ctx, ship.ID)
-	if err != nil {
-		a.fail(ship, request, fmt.Errorf("whoami: %w", err))
-		return
-	}
-	if owner.Root != RootPerson {
-		a.end(ship, request, ended{outcome: OutcomeNotAsked})
-		return
-	}
+// send asks the direct owner whoami named, with the request's question as built at its first send, so a retry is the same question with
+// the same key. A question built for a former owner, whose send may have reached it, is withdrawn there and asked of the owner afresh.
+func (a *Approvals) send(ctx context.Context, ship Ship, request Request, owner Owner) {
 	question := request.Question
 	if question == nil {
 		task, err := a.Asker.Task(ctx, ship.ID)
@@ -75,8 +88,10 @@ func (a *Approvals) send(ctx context.Context, ship Ship, request Request) {
 		question = &built
 	}
 	if question.OwnerID != "" && question.OwnerID != owner.ShipID {
-		// The owner changed since a send that may have reached the former one: withdraw it there and ask the current owner afresh.
-		a.withdraw(ctx, ship, question.ID)
+		if err := a.withdraw(ctx, ship, question.ID); err != nil {
+			a.fail(ship, request, err)
+			return
+		}
 		question.ID = a.NewID()
 	}
 	question.OwnerID = owner.ShipID
@@ -90,6 +105,26 @@ func (a *Approvals) send(ctx context.Context, ship Ship, request Request) {
 	}
 	a.apply(ship, request.RequestID, func(open *Request) { open.MessageID = message; open.Failure = "" })
 	a.Activity(ship.ID, "asked", request.Call.Tool, a.Now())
+}
+
+// askAfresh asks the current owner a request sent to a former one: its question is withdrawn there first (approval path 4.3).
+func (a *Approvals) askAfresh(ctx context.Context, ship Ship, request Request, owner Owner) {
+	if !a.apply(ship, request.RequestID, func(open *Request) { open.MessageID = "" }) {
+		return
+	}
+	request.MessageID = ""
+	a.send(ctx, ship, request, owner)
+}
+
+// endNotAsked ends a request when no person is at the root: a question that may have reached the owner is withdrawn, and the session
+// told it was not asked.
+func (a *Approvals) endNotAsked(ctx context.Context, ship Ship, request Request) {
+	if request.Question != nil {
+		if err := a.withdraw(ctx, ship, request.Question.ID); err != nil {
+			a.Log(fmt.Sprintf("%s (%s): %v", ship.Name, ship.ID, err))
+		}
+	}
+	a.end(ship, request, ended{outcome: OutcomeNotAsked})
 }
 
 // apply changes the open request by its id; false when it is no longer open.
@@ -118,10 +153,11 @@ func (a *Approvals) fail(ship Ship, request Request, cause error) {
 	a.apply(ship, request.RequestID, func(open *Request) { open.Failure = failure })
 }
 
-func (a *Approvals) withdraw(ctx context.Context, ship Ship, questionID string) {
+func (a *Approvals) withdraw(ctx context.Context, ship Ship, questionID string) error {
 	if err := a.Asker.Withdraw(ctx, ship.ID, questionID); err != nil {
-		a.Log(fmt.Sprintf("%s (%s): question %s not withdrawn: %v", ship.Name, ship.ID, questionID, err))
+		return fmt.Errorf("question %s not withdrawn: %w", questionID, err)
 	}
+	return nil
 }
 
 // ended is how a request ends: its outcome, who decided and the chain, and the owner's note.
@@ -216,17 +252,15 @@ func (a *Approvals) take(ctx context.Context, ship Ship, reply Reply) bool {
 		return false
 	}
 	if owner.Root != RootPerson {
-		a.end(ship, request, ended{outcome: OutcomeNotAsked})
+		a.endNotAsked(ctx, ship, request)
 		return a.finish(ctx, ship, reply, true)
 	}
-	if reply.SenderShipID != owner.ShipID {
-		a.notCounted(ship, "it is not from the ship's owner")
-		if request.Question != nil && reply.SenderShipID == request.Question.OwnerID {
-			// The former owner answered: send withdraws its question and asks the current owner afresh.
-			if a.apply(ship, request.RequestID, func(open *Request) { open.MessageID = ""; open.Failure = "" }) {
-				request.MessageID = ""
-				a.send(ctx, ship, request)
-			}
+	isAskedOfOwner := request.Question != nil && request.Question.OwnerID == owner.ShipID
+	if reply.SenderShipID != owner.ShipID || !isAskedOfOwner {
+		// Counted only from the owner whoami names now, the same owner the question went to (approval path 4.1, check 2).
+		a.notCounted(ship, "it is not from the ship's owner the question asked")
+		if !isAskedOfOwner {
+			a.askAfresh(ctx, ship, request, owner)
 		}
 		return a.finish(ctx, ship, reply, false)
 	}

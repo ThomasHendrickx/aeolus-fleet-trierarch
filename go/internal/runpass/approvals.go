@@ -12,8 +12,12 @@ import (
 type Approvals interface {
 	// Run asks the owner for each request not sent yet and takes the answers to those sent.
 	Run(ctx context.Context, ship approval.Ship)
-	// End withdraws every request and removes every grant of the ship.
-	End(ctx context.Context, ship approval.Ship)
+	// End withdraws every request and removes every grant of the ship; a request whose withdrawal fails is kept for the next end.
+	End(ctx context.Context, ship approval.Ship) error
+	// Forget withdraws what it can and removes every request and grant of the ship, for an end its crew token can no longer withdraw at.
+	Forget(ctx context.Context, ship approval.Ship)
+	// ReadOwnerRoot reads whoami as the ship and keeps its owner root.
+	ReadOwnerRoot(ctx context.Context, ship string) error
 	NextLine(ship string) (string, bool)
 	LineHanded(ship string, line string) error
 	Status(ship string) (approval.Status, error)
@@ -45,11 +49,31 @@ func (p Pass) askApprovals(ctx context.Context, state reconciler.State) {
 	}
 }
 
-// endApprovals withdraws the ship's requests and removes its grants as its request ends here: released, given back or no longer assigned.
-// A session restart keeps them (AP6).
-func (p Pass) endApprovals(ctx context.Context, entry reconciler.Entry) {
+// endApprovals withdraws the ship's requests and removes its grants as its request ends here, released or given back, while its lease
+// still lets it withdraw: a withdrawal that fails keeps the lease, so the next pass tries again. A session restart keeps them (AP6).
+func (p Pass) endApprovals(ctx context.Context, entry reconciler.Entry) error {
+	if p.Approvals == nil {
+		return nil
+	}
+	return p.Approvals.End(ctx, shipOf(entry))
+}
+
+// forgetApprovals removes the ship's requests and grants as its crew token can no longer withdraw them: retired, which core withdraws
+// itself, released elsewhere, or no longer assigned here.
+func (p Pass) forgetApprovals(ctx context.Context, entry reconciler.Entry) {
 	if p.Approvals != nil {
-		p.Approvals.End(ctx, shipOf(entry))
+		p.Approvals.Forget(ctx, shipOf(entry))
+	}
+}
+
+// readOwnerRoot reads the ship's owner root before its session starts, so a first call is never asked of a chain with no person at its
+// root (approval path 4.3); a read that fails leaves the check refusing with nobody asked until a later read.
+func (p Pass) readOwnerRoot(ctx context.Context, entry reconciler.Entry) {
+	if p.Approvals == nil {
+		return
+	}
+	if err := p.Approvals.ReadOwnerRoot(ctx, entry.ShipID); err != nil {
+		p.Log(fmt.Sprintf("%s (%s): its owner root was not read before its session started: %v", nameOf(entry), entry.ShipID, err))
 	}
 }
 

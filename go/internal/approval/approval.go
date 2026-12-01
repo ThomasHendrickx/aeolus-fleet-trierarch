@@ -202,6 +202,8 @@ type Approvals struct {
 	Log      func(string)
 
 	locks sync.Map
+	// rootsRead holds each ship whose owner root this process read in a run, so the first run after a start reads it afresh.
+	rootsRead sync.Map
 }
 
 // lock serialises one ship's state between the check and the run pass.
@@ -230,11 +232,11 @@ func (a *Approvals) update(ship string, change func(*State) bool) error {
 }
 
 // Check answers a call of the ship at once, from its state alone (approval path 4.2): a grant allows, a root without a person refuses
-// with nobody asked, an open request for the same call refuses as still waiting, and otherwise the request is recorded and refused as
+// with nobody asked, a root not read yet refuses as unreadable with nobody asked, an open request for the same call refuses as still waiting, and otherwise the request is recorded and refused as
 // asked. It never calls the fleet.
 func (a *Approvals) Check(_ context.Context, ship string, call Call, trigger Trigger) Verdict {
 	verdict := Verdict{Reason: ReasonUnreadable}
-	isRootArgo := false
+	isRootArgo, isRootUnread := false, false
 	err := a.update(ship, func(state *State) bool {
 		if at := slices.IndexFunc(state.Grants, func(grant Grant) bool { return grant.Call.isSame(call) }); at >= 0 {
 			verdict = Verdict{IsAllowed: true}
@@ -242,6 +244,11 @@ func (a *Approvals) Check(_ context.Context, ship string, call Call, trigger Tri
 				state.Grants = slices.Delete(state.Grants, at, at+1)
 				return true
 			}
+			return false
+		}
+		if state.OwnerRoot == "" {
+			// Not read yet: nobody may be at the root, so nothing is asked until the read lands.
+			isRootUnread = true
 			return false
 		}
 		if state.OwnerRoot == RootArgo {
@@ -264,11 +271,19 @@ func (a *Approvals) Check(_ context.Context, ship string, call Call, trigger Tri
 		a.Log(fmt.Sprintf("approval check of %s: %v", ship, err))
 		return Verdict{Reason: ReasonUnreadable}
 	}
-	if isRootArgo {
-		// The stored root may be stale the other way: read it afresh, so the next retry is asked once a person is at the root.
+	if isRootArgo || isRootUnread {
+		// The stored root may be stale the other way, or not read yet: read it afresh, so the next retry is asked once a person is at
+		// the root.
 		a.Background(func() { a.readRoot(context.Background(), ship) })
 	}
 	return verdict
+}
+
+// ReadOwnerRoot reads whoami and keeps the owner root it answers, as the trierarch does before a session starts, so its first call is
+// never asked of a chain with no person at its root (approval path 4.3).
+func (a *Approvals) ReadOwnerRoot(ctx context.Context, ship string) error {
+	_, err := a.readRoot(ctx, ship)
+	return err
 }
 
 // readRoot reads whoami and keeps the owner root it answers.

@@ -839,7 +839,7 @@ func (p Pass) carryOut(ctx context.Context, state reconciler.State, action recon
 		if err := p.stop(action.ShipID); err != nil {
 			return state, err
 		}
-		p.endApprovals(ctx, *action.Entry)
+		p.forgetApprovals(ctx, *action.Entry)
 		if err := p.endWorkspace(*action.Entry); err != nil {
 			return state, err
 		}
@@ -930,6 +930,7 @@ func (p Pass) crew(ctx context.Context, state reconciler.State, entry reconciler
 		if err := p.stop(entry.ShipID); err != nil {
 			return state, err
 		}
+		p.forgetApprovals(ctx, entry)
 		if err := p.deleteIdentity(entry); err != nil {
 			return state, err
 		}
@@ -946,7 +947,7 @@ func (p Pass) crew(ctx context.Context, state reconciler.State, entry reconciler
 	isUnderItsLease := ship.Status == "crewed" && entry.CrewToken != ""
 	if entry.IsReleasedElsewhere {
 		var err error
-		if state, entry, err = p.freshAfterReleaseElsewhere(state, entry); err != nil {
+		if state, entry, err = p.freshAfterReleaseElsewhere(ctx, state, entry); err != nil {
 			return state, err
 		}
 	}
@@ -1002,6 +1003,7 @@ func (p Pass) crew(ctx context.Context, state reconciler.State, entry reconciler
 	if err := harness.WriteIdentity(entry, identity, crewToken); err != nil {
 		return state, err
 	}
+	p.readOwnerRoot(ctx, entry)
 	launchID := p.NewLaunchID()
 	starting := entry
 	starting.Login = login
@@ -1025,11 +1027,13 @@ func (p Pass) registered(entry reconciler.Entry) (string, error) {
 	return p.Fleet.RegisterShip(entry.ShipID, secret, entry.Harness)
 }
 
-// freshAfterReleaseElsewhere removes the workspace of a ship released elsewhere before it is crewed again in a fresh one (row 11, #475). Its session stops first, as a release's does, so nothing reads the worktree while a session works in it, whatever the pass's stop did. The entry is saved without its mark only once that is done, so a failed stop or removal is tried again on the next pass.
-func (p Pass) freshAfterReleaseElsewhere(state reconciler.State, entry reconciler.Entry) (reconciler.State, reconciler.Entry, error) {
+// freshAfterReleaseElsewhere forgets the approvals and removes the workspace of a ship released elsewhere before it is crewed again in a fresh one (row 11, #475). Its session stops first, as a release's does, so nothing reads the worktree while a session works in it, whatever the pass's stop did. The entry is saved without its mark only once that is done, so a failed stop or removal is tried again on the next pass.
+func (p Pass) freshAfterReleaseElsewhere(ctx context.Context, state reconciler.State, entry reconciler.Entry) (reconciler.State, reconciler.Entry, error) {
 	if err := p.stop(entry.ShipID); err != nil {
 		return state, entry, err
 	}
+	// Its lease ended elsewhere: no grant or open request of it survives into the new crew.
+	p.forgetApprovals(ctx, entry)
 	if err := p.endWorkspace(entry); err != nil {
 		return state, entry, err
 	}
@@ -1138,7 +1142,9 @@ func (p Pass) release(ctx context.Context, state reconciler.State, entry reconci
 	if err := p.stop(entry.ShipID); err != nil {
 		return state, err
 	}
-	p.endApprovals(ctx, entry)
+	if err := p.endApprovals(ctx, entry); err != nil {
+		return state, err
+	}
 	ship, err := p.Fleet.Ship(entry.ShipID)
 	if err != nil {
 		return state, err
@@ -1185,7 +1191,9 @@ func (p Pass) giveBack(state reconciler.State, shipID string, settingsVersion in
 		if err := p.stop(shipID); err != nil {
 			return state, err
 		}
-		p.endApprovals(context.Background(), *entry)
+		if err := p.endApprovals(context.Background(), *entry); err != nil {
+			return state, err
+		}
 	}
 	name, err := p.Fleet.Name()
 	if err != nil {

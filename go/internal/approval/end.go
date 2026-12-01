@@ -3,25 +3,54 @@ package approval
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 )
 
-// End withdraws every request the ship sent and removes its requests and grants, as it is released, its request given back or no longer
-// assigned here, or it is retired (approval path 4.3). Nothing expires by time. A withdrawal that fails is logged: core withdraws a
-// retired ship's questions itself.
-func (a *Approvals) End(ctx context.Context, ship Ship) {
+// End withdraws every request the ship asked or may have asked, its send's answer lost, and removes its requests and grants, as it is
+// released, its request given back or no longer assigned here, or it is retired (approval path 4.3). Nothing expires by time. A request
+// whose withdrawal fails is kept, and only it, so the next end withdraws it; the error says so.
+func (a *Approvals) End(ctx context.Context, ship Ship) error {
 	unlock := a.lock(ship.ID)
 	defer unlock()
 	state, err := a.Store.Load(ship.ID)
 	if err != nil {
-		a.Log(fmt.Sprintf("%s (%s): approvals not read to withdraw them: %v", ship.Name, ship.ID, err))
+		return fmt.Errorf("read the approvals of %s to withdraw them: %w", ship.ID, err)
 	}
+	var kept []Request
+	var failures []error
 	for _, request := range state.Requests {
-		if request.MessageID != "" {
-			a.withdraw(ctx, ship, request.QuestionID)
+		if request.Question == nil {
+			continue
+		}
+		if err := a.withdraw(ctx, ship, request.Question.ID); err != nil {
+			kept = append(kept, request)
+			failures = append(failures, err)
 		}
 	}
+	if len(kept) == 0 {
+		a.rootsRead.Delete(ship.ID)
+		if err := a.Store.Remove(ship.ID); err != nil {
+			return fmt.Errorf("remove the approvals of %s: %w", ship.ID, err)
+		}
+		return nil
+	}
+	if err := a.Store.Save(ship.ID, State{OwnerRoot: state.OwnerRoot, Requests: kept, Revision: state.Revision + 1}); err != nil {
+		failures = append(failures, fmt.Errorf("keep the approvals of %s to withdraw: %w", ship.ID, err))
+	}
+	return fmt.Errorf("approvals of %s not all withdrawn: %w", ship.ID, errors.Join(failures...))
+}
+
+// Forget withdraws what it can and removes every request and grant of the ship whatever its withdrawals, as its crew token can no longer
+// withdraw: the ship retired, which core withdraws itself, released elsewhere, or no longer assigned here.
+func (a *Approvals) Forget(ctx context.Context, ship Ship) {
+	if err := a.End(ctx, ship); err != nil {
+		a.Log(fmt.Sprintf("%s (%s): %v", ship.Name, ship.ID, err))
+	}
+	unlock := a.lock(ship.ID)
+	defer unlock()
+	a.rootsRead.Delete(ship.ID)
 	if err := a.Store.Remove(ship.ID); err != nil {
 		a.Log(fmt.Sprintf("%s (%s): approvals not removed: %v", ship.Name, ship.ID, err))
 	}
