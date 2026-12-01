@@ -160,3 +160,31 @@ func TestResolvedRulesLimitCountsBytesRatherThanCharacters(t *testing.T) {
 		t.Fatalf("Read(UTF-8 rules over 64 KiB) = %v, want refusal", err)
 	}
 }
+
+func TestRulesCarryPushDestinations(t *testing.T) {
+	for _, rules := range []string{
+		`{"git":{"push":{}}}`,
+		`{"git":{"push":{"allow":[{"remote":"origin","branch":"run/*"}],"deny":[{"remote":"*","branch":"main"}]}}}`,
+	} {
+		t.Run(rules, func(t *testing.T) {
+			if _, err := Read(withSets(1, aResolvedSet(rules)), configured); err != nil {
+				t.Fatalf("Read(rules %s) = %v, want valid", rules, err)
+			}
+		})
+	}
+}
+
+func TestRulesRejectMalformedPushDestinations(t *testing.T) {
+	for _, rules := range []string{
+		`{"git":{"push":null}}`,
+		`{"git":{"push":{"allow":[{"remote":"origin"}]}}}`,
+		`{"git":{"push":{"deny":[{"remote":"","branch":"main"}]}}}`,
+		`{"git":{"push":{"allow":[{"remote":"origin","branch":"main","other":true}]}}}`,
+	} {
+		t.Run(rules, func(t *testing.T) {
+			if _, err := Read(withSets(1, aResolvedSet(rules)), configured); !errors.Is(err, ErrRefused) {
+				t.Fatalf("Read(rules %s) = %v, want refusal", rules, err)
+			}
+		})
+	}
+}
