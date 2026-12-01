@@ -2,104 +2,80 @@ package permissions
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
+	"encoding/json"
 	"os"
 	"path/filepath"
-	"sync/atomic"
 	"testing"
+
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/approval"
 )
 
-type owners struct {
-	person bool
-	err    error
-	reads  atomic.Int32
+// checker answers every call with its verdict and keeps the calls it checked.
+type checker struct {
+	verdict approval.Verdict
+	checked []approval.Call
 }
 
-func (o *owners) Owner(context.Context, string) (Owner, error) {
-	o.reads.Add(1)
-	return Owner{IsPerson: o.person}, o.err
-}
-func TestEveryPermissionCallReadsItsOwnerAndDeniesWithTheReason(t *testing.T) {
-	o := &owners{}
-	for _, test := range []struct {
-		person  bool
-		err     error
-		message string
-	}{
-		{false, nil, "this ship's owner is argo: nobody is asked"},
-		{true, nil, "permission questions for person-owned ships are not available yet"},
-		{false, errors.New("fleet unavailable"), "could not read this ship's owner: nobody is asked"},
-	} {
-		o.person, o.err = test.person, test.err
-		got := Deny(context.Background(), "scout", o)
-		if got.Behavior != "deny" || got.Message != test.message {
-			t.Fatalf("Deny = %+v, want deny %q", got, test.message)
-		}
+func (c *checker) Check(_ context.Context, _ string, call approval.Call, trigger approval.Trigger) approval.Verdict {
+	if trigger != approval.HarnessPermission {
+		return approval.Verdict{Reason: "wrong trigger"}
 	}
-	if o.reads.Load() != 3 {
-		t.Fatalf("owner reads = %d, want 3", o.reads.Load())
-	}
+	c.checked = append(c.checked, call)
+	return c.verdict
 }
-func TestThePrivateChannelRefusesAnotherShipsTokenAndFailsClosedWhenDown(t *testing.T) {
+
+func aChannel(t *testing.T, check *checker) (*Channel, string) {
+	t.Helper()
 	folder, err := os.MkdirTemp("", "permissions-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(folder) })
 	socket := filepath.Join(folder, "p.sock")
-	o := &owners{}
-	server, err := Listen(socket, func(ship, token string) bool { return ship == "scout" && token == "session-token" }, o)
+	channel, err := Listen(socket, func(ship, token string) bool { return ship == "scout" && token == "session-token" }, check)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer server.Close()
-	client := Client{Socket: socket, Token: "session-token"}
-	if got := Deny(context.Background(), "scout", client); got.Message != "this ship's owner is argo: nobody is asked" {
-		t.Fatalf("denial = %+v", got)
+	t.Cleanup(func() { _ = channel.Close() })
+	return channel, socket
+}
+
+var aBashRequest = Request{Tool: "Bash", UseID: "toolu_1", Input: json.RawMessage(`{"command":"rm -rf build"}`)}
+
+func TestThePermissionToolIsAnsweredAtOnceWithTheApprovalChecksRefusal(t *testing.T) {
+	check := &checker{verdict: approval.Verdict{Reason: approval.ReasonAsked}}
+	_, socket := aChannel(t, check)
+	got := (Client{Socket: socket, Token: "session-token"}).Ask(context.Background(), "scout", aBashRequest)
+	if got.Behavior != "deny" || got.Message != "asked your owner; a yes lets you retry this exact action" || got.UpdatedPermissions != nil {
+		t.Fatalf("decision = %+v, want the check's refusal", got)
 	}
-	if got := Deny(context.Background(), "builder", client); got.Message != "could not read this ship's owner: nobody is asked" {
-		t.Fatalf("other ship = %+v", got)
-	}
-	if o.reads.Load() != 1 {
-		t.Fatalf("reads = %d, want authorized ship alone", o.reads.Load())
-	}
-	if err := server.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if got := Deny(context.Background(), "scout", client); got.Message != "could not read this ship's owner: nobody is asked" {
-		t.Fatalf("down = %+v", got)
+	if len(check.checked) != 1 || check.checked[0].Harness != "claude-code" || check.checked[0].Tool != "Bash" || string(check.checked[0].Input) != `{"command":"rm -rf build"}` {
+		t.Fatalf("checked = %+v, want the exact Claude Code call", check.checked)
 	}
 }
 
-func TestWhoamiIsReadAsTheShipAndUnreadableOwnersFailClosed(t *testing.T) {
-	for _, test := range []struct {
-		name, body     string
-		status         int
-		person, failed bool
-	}{
-		{"argo", `{"ownerShipId":"shp_01m6jyczpnpp5c0vxh54c966cz","ownerName":"argo"}`, 200, false, false},
-		{"person", `{"ownerShipId":"shp_01m6jyczpnpp5c0vxh54c966cz","ownerName":"thomas"}`, 200, true, false},
-		{"missing owner", `{}`, 200, false, true},
-		{"invalid owner", `{"ownerShipId":"not-a-ship"}`, 200, false, true},
-		{"malformed", `{`, 200, false, true},
-		{"refused", `{}`, 403, false, true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			var correct atomic.Bool
-			fleet := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				correct.Store(r.Method == "GET" && r.URL.Path == "/api/v1/ship/whoami" && r.Header.Get("Authorization") == "Bearer test-crew")
-				w.WriteHeader(test.status)
-				fmt.Fprint(w, test.body)
-			}))
-			defer fleet.Close()
-			reader := Fleet{URL: fleet.URL, TokenOf: func(string) string { return "test-crew" }}
-			owner, err := reader.Owner(context.Background(), "shp_01m6jyczpnpp5c0vxh54c966cy")
-			if !correct.Load() || (err != nil) != test.failed || owner.IsPerson != test.person {
-				t.Fatalf("Owner = %+v, %v, correct request %v", owner, err, correct.Load())
-			}
-		})
+func TestAGrantAllowsTheCallUnchangedAndAddsNoSessionRule(t *testing.T) {
+	_, socket := aChannel(t, &checker{verdict: approval.Verdict{IsAllowed: true}})
+	got := (Client{Socket: socket, Token: "session-token"}).Ask(context.Background(), "scout", aBashRequest)
+	text, _ := json.Marshal(got)
+	if string(text) != `{"behavior":"allow","updatedInput":{"command":"rm -rf build"}}` {
+		t.Fatalf("decision = %s, want allow with the input unchanged and no session rule", text)
+	}
+}
+
+func TestThePrivateChannelRefusesAnotherShipsTokenAndFailsClosedWhenDown(t *testing.T) {
+	check := &checker{verdict: approval.Verdict{IsAllowed: true}}
+	channel, socket := aChannel(t, check)
+	if got := (Client{Socket: socket, Token: "session-token"}).Ask(context.Background(), "builder", aBashRequest); got.Behavior != "deny" {
+		t.Fatalf("another ship = %+v, want deny", got)
+	}
+	if len(check.checked) != 0 {
+		t.Fatalf("checked = %d, want no call of an unauthorized ship", len(check.checked))
+	}
+	if err := channel.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := (Client{Socket: socket, Token: "session-token"}).Ask(context.Background(), "scout", aBashRequest); got.Behavior != "deny" || got.Message != "the approval check could not be reached: nobody is asked" {
+		t.Fatalf("down = %+v, want deny", got)
 	}
 }
