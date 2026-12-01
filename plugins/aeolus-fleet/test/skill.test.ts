@@ -145,6 +145,14 @@ describe('the crew-a-ship skill', () => {
     }
   });
 
+  it('tells an agent owner, in both harnesses, to read whoami afresh before deciding, and never to decide with no person at the root (approval path 4.4)', () => {
+    for (const skill of [claudeSkill, codexSkill]) {
+      expect(skill).toContain('Before you decide, read `whoami` afresh');
+      expect(skill).toContain('when its `ownerRoot` is not `person`, do not decide: pass it up');
+      expect(skill).toContain('answers the child with the no-person denial and asks nobody');
+    }
+  });
+
   it('says ask over the fleet once, in the trierarch line, not again after it, in both harnesses (#598)', () => {
     expect(claudeSkill.match(/over the fleet/g)).toHaveLength(1);
     expect(codexSkill.match(/over the fleet/g)).toHaveLength(1);
