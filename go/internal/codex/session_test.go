@@ -7,14 +7,14 @@ import (
 	"testing"
 )
 
-func TestAStartIsCodexExecWithTheFlagsTheJSONEventsNoQuestionToolNoChatGPTAppsAndThePromptLast(t *testing.T) {
+func TestAStartIsCodexExecWithTheFlagsTheJSONEventsNoNativePromptsNoChatGPTAppsAndThePromptLast(t *testing.T) {
 	for _, test := range []struct {
 		name         string
 		isFirstStart bool
 		want         []string
 	}{
-		{"a first start", true, []string{"codex", "exec", "-m", "gpt-5.6-terra", "--json", "--config=tools.experimental_request_user_input.enabled=false", "--config=features.apps=false", "--", "--look"}},
-		{"a restart, on the folder's last conversation", false, []string{"codex", "exec", "resume", "--last", "-m", "gpt-5.6-terra", "--json", "--config=tools.experimental_request_user_input.enabled=false", "--config=features.apps=false", "--", "--look"}},
+		{"a first start", true, []string{"codex", "exec", "-m", "gpt-5.6-terra", "--json", "--config=tools.experimental_request_user_input.enabled=false", "--config=features.apps=false", "--config=approval_policy=never", "--", "--look"}},
+		{"a restart, on the folder's last conversation", false, []string{"codex", "exec", "resume", "--last", "-m", "gpt-5.6-terra", "--json", "--config=tools.experimental_request_user_input.enabled=false", "--config=features.apps=false", "--config=approval_policy=never", "--", "--look"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			got := CommandLine([]string{"-m", "gpt-5.6-terra", "--no-daemon"}, "--look", test.isFirstStart)

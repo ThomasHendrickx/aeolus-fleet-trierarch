@@ -188,3 +188,16 @@ func TestRulesRejectMalformedPushDestinations(t *testing.T) {
 		})
 	}
 }
+
+func TestTheBackgroundRuleIsAcceptedAndOnlyItsDenyFlagIsKnown(t *testing.T) {
+	for _, rules := range []string{`{"background":{}}`, `{"background":{"deny":true}}`, `{"background":{"deny":false}}`} {
+		if _, err := Read(withSets(1, aResolvedSet(rules)), configured); err != nil {
+			t.Fatalf("Read(rules %s) = %v, want valid", rules, err)
+		}
+	}
+	for _, rules := range []string{`{"background":{"deny":"yes"}}`, `{"background":{"deny":null}}`, `{"background":{"allow":true}}`, `{"background":null}`, `{"background":true}`} {
+		if _, err := Read(withSets(1, aResolvedSet(rules)), configured); !errors.Is(err, ErrRefused) {
+			t.Fatalf("Read(rules %s) = %v, want refusal", rules, err)
+		}
+	}
+}
