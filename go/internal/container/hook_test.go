@@ -139,3 +139,44 @@ func TestACommandRunOnceThatDoesNotEndByItsDeadlineIsAnError(t *testing.T) {
 		t.Fatal("RunOnce past its deadline answered no error")
 	}
 }
+
+// aStallingCleanupBinary is a runtime binary on disk whose run ends at once and whose every other call, the kill, remove and list of
+// a container's cleanup, stalls for the seconds given.
+func aStallingCleanupBinary(t *testing.T, stall string) string {
+	t.Helper()
+	binary := filepath.Join(t.TempDir(), "podman")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\n[ \"$1\" = run ] && exit 0\nsleep "+stall+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return binary
+}
+
+func TestAHookWhoseContainerCleanupStallsAnswersNoExitCodeSoonAfterItsDeadline(t *testing.T) {
+	r, _ := aContainerRuntime(t)
+	r.Binary, r.Run = aStallingCleanupBinary(t, "10"), nil
+	shipFolder := filepath.Join(t.TempDir(), scout)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+
+	started := time.Now()
+	_, code := r.RunHook(ctx, scout, filepath.Join(shipFolder, "repositories"), shipFolder, "true", nil)
+
+	if took := time.Since(started); code != -1 || took > 3*time.Second {
+		t.Fatalf("RunHook = %d after %v, want -1 soon after its deadline whatever its cleanup does", code, took)
+	}
+}
+
+func TestACommandRunOnceWhoseContainerCleanupStallsIsAnErrorSoonAfterItsDeadline(t *testing.T) {
+	r, _ := aContainerRuntime(t)
+	r.Binary, r.Run = aStallingCleanupBinary(t, "10"), nil
+	shipFolder := filepath.Join(t.TempDir(), scout)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+
+	started := time.Now()
+	_, err := r.RunOnce(ctx, scout, filepath.Join(shipFolder, "repositories"), shipFolder, 43210, nil, []string{"claude"})
+
+	if took := time.Since(started); err == nil || took > 3*time.Second {
+		t.Fatalf("RunOnce = %v after %v, want an error soon after its deadline whatever its cleanup does", err, took)
+	}
+}
