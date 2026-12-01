@@ -114,8 +114,8 @@ func TestEachDiscardWorkFormIsTheDiscardWorkAction(t *testing.T) {
 }
 
 // The forms below are not named by guard amendment 7.1: they discard work as
-// its checkout -- does, without the --. Built provisionally, as the pick of
-// the question to the owner on checkout and switch forms without --.
+// its checkout -- does, without the --. The owner widened 7.1 to cover them:
+// the guard checks what a command does, not how it is spelled.
 func TestACheckoutOrSwitchThatDiscardsWorkWithoutDashesIsDiscardWork(t *testing.T) {
 	runBypasses(t, `{"git":{"deny":["discard-work"]}}`, []bypass{
 		{"checkout of a commit's path without --", "git checkout HEAD a.txt", discardWorkDenied},
