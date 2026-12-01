@@ -345,9 +345,9 @@ type Pass struct {
 	Seen SeenStore
 	// Approvals are each ship's approvals: asked and answered each pass, ended with its request; none asks none.
 	Approvals Approvals
-	Fleet          Fleet
-	Sessions       Sessions
-	Harnesses      map[string]Harness
+	Fleet     Fleet
+	Sessions  Sessions
+	Harnesses map[string]Harness
 	// GuardRules are the guard rules kept for each ship, which a guarded session starts only with.
 	GuardRules GuardRules
 	// GuardStatuses read each guarded session's guard; GuardReports report it.

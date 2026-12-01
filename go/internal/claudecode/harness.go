@@ -417,6 +417,16 @@ func (h Harness) HandOver(entry reconciler.Entry) (bool, error) {
 	return true, h.Runtime.Send(entry.ShipID, UserLine(prompt.Wake(line)))
 }
 
+// Tell types one line of the trierarch's own into the idle session as a wake, such as an approval's outcome (approval path 4.7), through
+// the plugin, which marks its turn busy; false while the turn is not idle.
+func (h Harness) Tell(entry reconciler.Entry, line string) (bool, error) {
+	told, ok := h.pluginOf(entry).TellLine(entry.Folder, line)
+	if !ok {
+		return false, nil
+	}
+	return true, h.Runtime.Send(entry.ShipID, UserLine(prompt.Wake(told)))
+}
+
 // ForceOver hands a forced message over (decision 0040), its busy turn stopped first; false when nothing is handed.
 func (h Harness) ForceOver(entry reconciler.Entry, isTurnBusy bool) (bool, error) {
 	line, ok := h.pluginOf(entry).ForceOverLine(entry.Folder)

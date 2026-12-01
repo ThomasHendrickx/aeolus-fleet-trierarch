@@ -277,6 +277,7 @@ func (h *aHarness) HandOver(entry reconciler.Entry) (bool, error) {
 	h.handed = append(h.handed, "wake "+entry.ShipID)
 	return true, nil
 }
+
 // Tell tells the idle session the line, marking its turn busy as the plugin does; false while the turn is not idle.
 func (h *aHarness) Tell(entry reconciler.Entry, line string) (bool, error) {
 	if h.turns[entry.Folder] != reconciler.TurnIdle {

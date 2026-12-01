@@ -777,8 +777,14 @@ func newPass(at paths.Paths, kept crew.File, configuration config.Configuration,
 	if err != nil {
 		return nil, err
 	}
+	// Every running crew status states the ship's approvals, as core reads one without them as unknown.
+	client.Approvals = func(shipID string) (approval.Status, bool) {
+		status, err := approvals.Status(shipID)
+		return status, err == nil
+	}
 	guardStore := guardfile.Store{Guards: at.Guard}
 	pass := runpass.Pass{
+		Approvals:         approvals,
 		Paths:             at,
 		Seen:              seen.File{Path: filepath.Join(at.Home, "seen.json")},
 		Fleet:             client,
