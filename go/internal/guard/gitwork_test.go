@@ -84,7 +84,7 @@ func TestTheBypassesOfCommitAreClosed(t *testing.T) {
 		{"eval built at run time", `eval "$X"`, `Refused by the guard: unresolvable: eval of "$X".`},
 		{"the subcommand from a variable", `git "$SUB" -m x`, `Refused by the guard: unresolvable: git subcommand "$SUB".`},
 		{"git from a variable", `$GIT commit -m x`, "Refused by the guard: unresolvable: command name $GIT."},
-		{"a flag from a variable", "git commit $FLAGS", "Refused by the guard: unresolvable: argument $FLAGS of git commit."},
+		{"a flag from a variable", "git commit $FLAGS", commitDenied},
 		{"a shell alias", "alias c='git commit -m x'; c", commitDenied},
 		{"a shell function", "c() { git commit -m x; }; c", commitDenied},
 		{"a git alias", "git -c alias.ci=commit ci -m x", commitDenied},

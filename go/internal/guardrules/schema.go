@@ -68,7 +68,7 @@ var (
 	name        = text(func(value string) bool { return len(value) <= 100 && namePattern.MatchString(value) })
 	command     = object(map[string]schema{"command": nonempty, "args": array(literal)}, "command")
 	commands    = object(map[string]schema{"allow": array(command), "deny": array(command)})
-	git         = object(map[string]schema{"deny": array(oneOf("push", "force-push", "skip-hooks", "rewrite-history", "delete-branch", "change-remote", "change-config"))})
+	git         = object(map[string]schema{"deny": array(oneOf("push", "force-push", "skip-hooks", "rewrite-history", "delete-branch", "change-remote", "change-config", "commit", "discard-work"))})
 	writePath   = text(func(value string) bool {
 		return value != "" && !path.IsAbs(value) && !slices.Contains(strings.Split(value, "/"), "..")
 	})
