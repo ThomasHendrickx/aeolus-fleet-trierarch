@@ -4,7 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"maps"
+	"os"
 	"os/exec"
+	"slices"
+	"strconv"
 	"time"
 
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/paths"
@@ -35,5 +40,48 @@ func (r Runtime) RunHook(ctx context.Context, shipID string, folder string, ship
 		return stderr.String(), exited.ExitCode()
 	default:
 		return stderr.String(), -1
+	}
+}
+
+// RunOnce runs the command as the ship's session in a one-off container that sees the host as its session's does (Mounts), each
+// folder it mounts made, with the environment given and only the port on its loopback forwarded to the host's, and answers its exit
+// code; an error when it could not run or did not end by ctx's deadline. It is named as the session's container, a container left of
+// that name removed first and after, so the ship's socket answers it as a process of the ship's own session. The guard proof runs its
+// session so (guard design 7.3, #631).
+func (r Runtime) RunOnce(ctx context.Context, shipID string, folder string, shipFolder string, port int, env map[string]string, command []string) (int, error) {
+	mounts := r.Mounts(shipID, folder, shipFolder)
+	for _, mount := range mounts {
+		if err := os.MkdirAll(mount.Host, 0o700); err != nil {
+			return 0, err
+		}
+	}
+	_ = r.stopContainer(shipID)
+	defer func() { _ = r.stopContainer(shipID) }()
+	args := []string{
+		"run", "--rm", "--read-only", "--name", containerName(shipID),
+		"--memory-swap", r.Memory, "--memory", r.Memory, "--cpus", strconv.FormatFloat(r.Cpus, 'f', -1, 64), "--pids-limit", strconv.Itoa(pidsLimit),
+		"--userns=keep-id:" + sessionUser,
+	}
+	for _, mount := range mounts {
+		args = append(args, "--volume", mount.Host+":"+mount.Container)
+	}
+	args = append(args, "--network", "pasta:--no-map-gw,-t,none,-u,none,-T,"+strconv.Itoa(port)+",-U,none")
+	for _, name := range slices.Sorted(maps.Keys(env)) {
+		args = append(args, "--env", name+"="+env[name])
+	}
+	args = append(append(args, "--workdir", folder, r.Image), command...)
+	run := exec.CommandContext(ctx, r.Binary, args...)
+	run.WaitDelay = time.Second
+	err := run.Run()
+	var exited *exec.ExitError
+	switch {
+	case ctx.Err() != nil:
+		return 0, fmt.Errorf("the container of %s did not end in time: %w", shipID, ctx.Err())
+	case err == nil:
+		return 0, nil
+	case errors.As(err, &exited):
+		return exited.ExitCode(), nil
+	default:
+		return 0, fmt.Errorf("run the container of %s: %w", shipID, err)
 	}
 }
