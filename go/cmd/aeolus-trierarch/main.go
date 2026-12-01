@@ -842,6 +842,9 @@ func newPass(at paths.Paths, kept crew.File, configuration config.Configuration,
 			offered, detected := offers.current()
 			offered = withTrusted(offered)
 			var guarded []string
+			if harness, ok := harnesses["claude-code"].(claudecode.Harness); ok && harness.HasGuardProof() {
+				guarded = append(guarded, "claude-code")
+			}
 			if harness, ok := harnesses["codex"].(codex.Harness); ok && harness.IsGuarded() {
 				guarded = append(guarded, "codex")
 			}
@@ -917,7 +920,10 @@ func detectionOf(at paths.Paths, env map[string]string, home, program string, wa
 	}
 	return detection.Detection{
 		Detectors: map[string]detection.Detector{
-			"claude-code": claudecode.Detector{Run: detection.Run, NeutralFolder: detection.NeutralFolder},
+			"claude-code": claudecode.Detector{
+				Run: detection.Run, NeutralFolder: detection.NeutralFolder,
+				GuardProof: claudecode.GuardProof{Program: program, Version: cli.Version}, Warn: warn,
+			},
 			"codex": codex.Detector{
 				Run: detection.Run, ReadConfig: textOf(filepath.Join(codexHome, "config.toml")), NeutralFolder: detection.NeutralFolder,
 				GuardProof: codex.GuardProof{Program: program, Version: cli.Version, CodexHome: codexHome}, Warn: warn,
@@ -1096,7 +1102,11 @@ func harnessesOf(configuration config.Configuration, at paths.Paths, env map[str
 				Program:         program,
 				Guards:          at.Guard,
 				Config:          at.Config,
-				Homes:           homesOf(at, configuration.Runtime),
+				// Claude Code is reported guarded only while detection proved the guard of its installed version (guard design 7.3).
+				GuardVersion: func(ctx context.Context) string {
+					return (claudecode.Detector{Run: detection.Run}).GuardVersion(ctx, at.Detected, cli.Version)
+				},
+				Homes: homesOf(at, configuration.Runtime),
 				// In containers, a ship's home whose own top the host cannot give its write goes to the trash as the runtime moves it.
 				MoveWithinUserNamespace: moveWithinUserNamespaceOf(configuration.Runtime),
 			}

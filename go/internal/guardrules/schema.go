@@ -81,8 +81,12 @@ var (
 		server, tool, hasSlash := strings.Cut(mcp, "/")
 		return ok && hasSlash && server != "" && tool != "" && !strings.Contains(tool, "/")
 	})
-	tools       = object(map[string]schema{"allow": array(tool), "deny": array(tool)})
-	rules       = object(map[string]schema{"commands": commands, "git": git, "writePaths": writePaths, "tools": tools})
+	tools      = object(map[string]schema{"allow": array(tool), "deny": array(tool)})
+	background = object(map[string]schema{"deny": func(raw json.RawMessage) bool {
+		var value *bool
+		return json.Unmarshal(raw, &value) == nil && value != nil
+	}})
+	rules       = object(map[string]schema{"commands": commands, "git": git, "writePaths": writePaths, "tools": tools, "background": background})
 	resolvedSet = object(map[string]schema{
 		"name": name, "repository": nonempty, "commit": nonempty, "file": nonempty,
 		"floor": func(raw json.RawMessage) bool {

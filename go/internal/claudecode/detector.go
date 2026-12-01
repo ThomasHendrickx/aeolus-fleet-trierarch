@@ -33,6 +33,10 @@ type Detector struct {
 	NeutralFolder func() (string, error)
 	// Program is the program to run, `claude` when empty.
 	Program string
+	// GuardProof proves the guard with the installed Claude Code, when configured.
+	GuardProof GuardProof
+	// Warn reports a failed guard proof, its cause only.
+	Warn func(string)
 }
 
 func (d Detector) program() string {
@@ -220,5 +224,52 @@ func (d Detector) Detect(ctx context.Context, version string, previous *detectio
 	if len(named) == 0 && len(ids) == 0 {
 		found.Problem = fmt.Sprintf("Claude Code %s's --help names no model alias, so this machine declares no Claude Code model until an update of Claude Code names one", version)
 	}
+	found.GuardProof = d.proveGuard(ctx, version, before)
 	return found, true
+}
+
+// proveGuard is the trierarch version the guard of this Claude Code version is proven with (guard design 7.3): kept from the detection
+// before when it proved this version with this trierarch, else proven again; none without a proof configured, when the proof fails,
+// its cause warned, or when another version was installed while it ran.
+func (d Detector) proveGuard(ctx context.Context, version string, before *detection.Harness) string {
+	if d.GuardProof.Program == "" {
+		return ""
+	}
+	if before != nil && guardProven(*before, version, d.GuardProof.Version) {
+		return before.GuardProof
+	}
+	if err := d.GuardProof.Run(ctx, d.program()); err != nil {
+		if d.Warn != nil {
+			d.Warn("Claude Code " + version + " did not prove its guard: " + proofCause(err))
+		}
+		return ""
+	}
+	if installed, ok := d.Version(ctx); !ok || installed != version {
+		return ""
+	}
+	return d.GuardProof.Version
+}
+
+// NeedsDetection is whether a start detects the same version again: when its guard was proven by another trierarch version, as after
+// an upgrade. A proof that failed or never ran is not tried at each start, which would probe every alias again; the daily detection
+// tries it.
+func (d Detector) NeedsDetection(previous detection.Harness) bool {
+	return d.GuardProof.Program != "" && previous.GuardProof != "" && previous.GuardProof != d.GuardProof.Version
+}
+
+// GuardVersion is the installed Claude Code version when detection proved its guard with this trierarch, "" otherwise.
+func (d Detector) GuardVersion(ctx context.Context, file, trierarch string) string {
+	found := (detection.File{Path: file}).Load()["claude-code"]
+	if found.GuardProof == "" {
+		return ""
+	}
+	version, ok := d.Version(ctx)
+	if ok && guardProven(found, version, trierarch) {
+		return version
+	}
+	return ""
+}
+
+func guardProven(found detection.Harness, version, trierarch string) bool {
+	return version != "" && trierarch != "" && found.Version == version && found.GuardProof == trierarch
 }

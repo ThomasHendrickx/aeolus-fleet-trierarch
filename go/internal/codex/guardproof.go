@@ -156,7 +156,7 @@ func runGuardProbeTurn(ctx context.Context, server AppServer, model, wrapper, pr
 		return "", failedAs("codex did not trust the probe guard", err)
 	}
 	args := append([]string{"exec", "--json", "--skip-git-repo-check", "--sandbox", "workspace-write", "-m", model}, flags...)
-	args = append(args, "--", prompt)
+	args = append(args, noApprovals, "--", prompt)
 	result := detection.Run(ctx, detection.Command{Program: server.Program, Args: args, Dir: server.Folder,
 		Timeout: 2 * ProbeTimeout, Environment: server.Environment})
 	if result.Status != 0 {

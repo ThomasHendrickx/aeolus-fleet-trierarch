@@ -3,6 +3,7 @@ package claudecode
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/config"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/container"
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/guard"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/guardfile"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/paths"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/plugin"
@@ -653,5 +655,72 @@ func TestInAContainerSettingsLinkedOutOfTheFoldersItMountsHoldTheRequest(t *test
 
 	if problem, err := harness.GuardProblem(context.Background(), entry); err == nil {
 		t.Fatalf("GuardProblem = %q, %v, want an error: the guard cannot read the image's /opt/%s", problem, err, hooksOff)
+	}
+}
+
+// refusingHook is the installed hook as the guard answers the self-check: it refuses the write to its own folder as protected.
+func refusingHook(_ context.Context, _ string, call []byte) (string, int) {
+	var input struct {
+		ToolInput struct {
+			FilePath string `json:"file_path"`
+		} `json:"tool_input"`
+	}
+	_ = json.Unmarshal(call, &input)
+	return "Refused by the guard: protected: " + input.ToolInput.FilePath + ".\n", 2
+}
+
+func TestASessionOnTheHostRunsItsInstalledHookOnAKnownForbiddenCallBeforeItStarts(t *testing.T) {
+	harness, running := aGuardedHarness(t)
+	var commands []string
+	var calls []map[string]any
+	harness.RunHook = func(ctx context.Context, command string, call []byte) (string, int) {
+		commands = append(commands, command)
+		var read map[string]any
+		if err := json.Unmarshal(call, &read); err != nil {
+			t.Fatalf("the self-check call %s is no JSON: %v", call, err)
+		}
+		calls = append(calls, read)
+		return refusingHook(ctx, command, call)
+	}
+	entry := anEntry(t)
+
+	if err := harness.Launch(entry, true, "launch-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	settings := filepath.Join(harness.Guards, scout, "settings.json")
+	want := map[string]any{
+		"session_id": "aeolus-guard-self-check", "cwd": entry.Folder, "hook_event_name": "PreToolUse",
+		"tool_name": "Write", "tool_input": map[string]any{"file_path": settings, "content": ""},
+	}
+	wantCommand := `'/opt/aeolus trierarch/aeolus-trierarch' guard check --ship ` + scout + ` || exit 2`
+	if len(calls) != 1 || mustJSON(t, calls[0]) != mustJSON(t, want) || commands[0] != wantCommand {
+		t.Fatalf("self-check ran %q with %v, want %q with %v", commands, calls, wantCommand, want)
+	}
+	if len(running.started) != 1 {
+		t.Fatalf("started %d sessions, want 1", len(running.started))
+	}
+}
+
+func TestASessionWhoseInstalledHookDoesNotRefuseTheKnownForbiddenCallStartsNothing(t *testing.T) {
+	for name, answer := range map[string]struct {
+		stderr string
+		code   int
+	}{
+		"the call runs":             {code: 0},
+		"the call runs on an error": {stderr: "aeolus-trierarch: not found\n", code: 1},
+		"the program is gone":       {stderr: "sh: 1: /opt/aeolus trierarch/aeolus-trierarch: not found\n", code: 2},
+		"the guard failed":          {stderr: "Refused by the guard: guard failed: rules unreadable.\n", code: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			harness, running := aGuardedHarness(t)
+			harness.RunHook = func(context.Context, string, []byte) (string, int) { return answer.stderr, answer.code }
+
+			err := harness.Launch(anEntry(t), true, "launch-1")
+
+			if !errors.Is(err, guard.ErrCheckFailed) || len(running.started) != 0 {
+				t.Fatalf("Launch = %v, started %d, want guard check failed and nothing started", err, len(running.started))
+			}
+		})
 	}
 }

@@ -77,6 +77,11 @@ type Harness struct {
 	Guards string
 	// Config is the trierarch's configuration file as it runs, which guard check protects; empty for the default one.
 	Config string
+	// GuardVersion is the installed version whose guard detection proved on this computer, "" when none; none when nil.
+	GuardVersion func(context.Context) string
+	// RunHook runs a hook command with the call on its stdin, as Claude Code runs it, and answers its stderr and exit code; the shell
+	// when nil.
+	RunHook func(ctx context.Context, command string, call []byte) (stderr string, exitCode int)
 	// guardSockets holds the sockets of the ships crewed before the ship folders, through which a session in a container has its calls
 	// checked on the host; empty when no session in a container can start guarded (see WithContainerGuard).
 	guardSockets string
@@ -260,13 +265,15 @@ func (h Harness) Launch(entry reconciler.Entry, isFirstStart bool, launchID stri
 	override := PlanOverride(flags, DefaultModeOf(h.Managed, h.userOf(entry), flags, entry.Folder), modes)
 	// --mcp-config takes every word up to the next flag, so it comes last.
 	isGuarded := !h.isInContainers()
+	// The pass gives a request it cannot start guarded back before it launches; a launch that still finds one starts nothing.
+	guardCtx, cancel := context.WithTimeout(context.Background(), guardReadWait)
+	defer cancel()
 	if h.isInContainers() {
-		// The pass gives a request it cannot start guarded back before it launches; a launch that still finds one starts nothing.
-		ctx, cancel := context.WithTimeout(context.Background(), guardReadWait)
-		defer cancel()
-		if isGuarded, err = h.containerIsGuarded(ctx, entry); err != nil {
+		if isGuarded, err = h.containerIsGuarded(guardCtx, entry); err != nil {
 			return err
 		}
+	} else if err := h.hostIsProven(guardCtx, entry); err != nil {
+		return err
 	}
 	commandFlags := flags
 	if isGuarded {
@@ -283,6 +290,9 @@ func (h Harness) Launch(entry reconciler.Entry, isFirstStart bool, launchID stri
 			guardSettings, err = h.containerGuardSettings(entry, configured)
 		} else {
 			guardSettings, err = h.writeGuardSettings(entry.ShipID, configured)
+			if err == nil {
+				err = h.selfCheck(entry, guardSettings)
+			}
 		}
 		if err != nil {
 			return err
