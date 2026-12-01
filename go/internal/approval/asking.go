@@ -56,6 +56,10 @@ func (a *Approvals) send(ctx context.Context, ship Ship, request Request) {
 		a.fail(ship, request, fmt.Errorf("whoami: %w", err))
 		return
 	}
+	if owner.Root != RootPerson {
+		a.end(ship, request, ended{outcome: OutcomeNotAsked})
+		return
+	}
 	question := request.Question
 	if question == nil {
 		task, err := a.Asker.Task(ctx, ship.ID)
@@ -69,6 +73,11 @@ func (a *Approvals) send(ctx context.Context, ship Ship, request Request) {
 			return
 		}
 		question = &built
+	}
+	if question.OwnerID != "" && question.OwnerID != owner.ShipID {
+		// The owner changed since a send that may have reached the former one: withdraw it there and ask the current owner afresh.
+		a.withdraw(ctx, ship, question.ID)
+		question.ID = a.NewID()
 	}
 	question.OwnerID = owner.ShipID
 	if !a.apply(ship, request.RequestID, func(open *Request) { open.Question = question; open.QuestionID = question.ID }) {
@@ -107,6 +116,12 @@ func (a *Approvals) fail(ship Ship, request Request, cause error) {
 	failure := "asking its owner failed: " + cause.Error()
 	a.Log(fmt.Sprintf("%s (%s): %s", ship.Name, ship.ID, failure))
 	a.apply(ship, request.RequestID, func(open *Request) { open.Failure = failure })
+}
+
+func (a *Approvals) withdraw(ctx context.Context, ship Ship, questionID string) {
+	if err := a.Asker.Withdraw(ctx, ship.ID, questionID); err != nil {
+		a.Log(fmt.Sprintf("%s (%s): question %s not withdrawn: %v", ship.Name, ship.ID, questionID, err))
+	}
 }
 
 // ended is how a request ends: its outcome, who decided and the chain, and the owner's note.
@@ -200,10 +215,30 @@ func (a *Approvals) take(ctx context.Context, ship Ship, reply Reply) bool {
 		a.Log(fmt.Sprintf("%s (%s): an answer waits until whoami answers: %v", ship.Name, ship.ID, err))
 		return false
 	}
+	if owner.Root != RootPerson {
+		a.end(ship, request, ended{outcome: OutcomeNotAsked})
+		return a.finish(ctx, ship, reply, true)
+	}
 	if reply.SenderShipID != owner.ShipID {
+		a.notCounted(ship, "it is not from the ship's owner")
+		if request.Question != nil && reply.SenderShipID == request.Question.OwnerID {
+			// The former owner answered: send withdraws its question and asks the current owner afresh.
+			if a.apply(ship, request.RequestID, func(open *Request) { open.MessageID = ""; open.Failure = "" }) {
+				request.MessageID = ""
+				a.send(ctx, ship, request)
+			}
+		}
 		return a.finish(ctx, ship, reply, false)
 	}
-	decidedBy := DecidedBy{Kind: "person"}
+	if given.Approval != nil && given.Approval.RequestID != request.RequestID {
+		a.notCounted(ship, "it answers another request")
+		return a.finish(ctx, ship, reply, false)
+	}
+	decidedBy, ok := decidedByOf(owner, given, ship.Name)
+	if !ok {
+		a.notCounted(ship, "who decided does not agree with the owner")
+		return a.finish(ctx, ship, reply, false)
+	}
 	how := ended{decidedBy: &decidedBy, chain: []string{ship.Name}, note: given.Note}
 	if given.Approval != nil {
 		how.chain = given.Approval.Chain
@@ -235,4 +270,30 @@ func (a *Approvals) finish(ctx context.Context, ship Ship, reply Reply, isTaken 
 		return false
 	}
 	return true
+}
+
+// decidedByOf is who decided, from the owner's kind as whoami names it, never the answer's own fields alone (approval path 4.1, check 4).
+func decidedByOf(owner Owner, given answer, asker string) (DecidedBy, bool) {
+	switch owner.Kind {
+	case "person":
+		return DecidedBy{Kind: "person"}, true
+	case "agent", "app":
+		if given.Approval == nil {
+			return DecidedBy{Kind: owner.Kind, Name: owner.Name}, true
+		}
+		chain, decided := given.Approval.Chain, given.Approval.DecidedBy
+		if len(chain) == 0 || chain[0] != asker {
+			return DecidedBy{}, false
+		}
+		if decided.Kind == "person" {
+			return DecidedBy{Kind: "person"}, true
+		}
+		if decided.Name == owner.Name {
+			return decided, true
+		}
+		if at := slices.Index(chain, owner.Name); at >= 0 && slices.Contains(chain[at+1:], decided.Name) {
+			return decided, true
+		}
+	}
+	return DecidedBy{}, false
 }
