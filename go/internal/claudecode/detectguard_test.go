@@ -2,6 +2,7 @@ package claudecode
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/config"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/detection"
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/guard"
 )
 
 const proofTrierarch = "0.47.0"
@@ -159,5 +161,68 @@ func TestOnlyAClaudeCodeOnTheHostWhoseInstalledVersionIsProvenHasAGuardProof(t *
 				t.Fatalf("HasGuardProof = %t, want %t", got, example.want)
 			}
 		})
+	}
+}
+
+// D10: a rule-bearing assignment already on this trierarch starts again, as after a Claude Code upgrade, only on a proof of the
+// installed version; its passing self-check does not stand in for the proof.
+func TestAHostSessionWhoseRulesCarryASetStartsAgainOnlyOnAProofOfTheInstalledClaudeCode(t *testing.T) {
+	for _, example := range []struct {
+		name, detected, proof string
+		wantProblem           string
+	}{
+		{name: "proven", detected: "2.1.293", proof: proofTrierarch},
+		{name: "no proof", detected: "2.1.293", wantProblem: "guard disabled: Claude Code version has no proof"},
+		{name: "a proof of the version before the upgrade", detected: "2.1.292", proof: proofTrierarch, wantProblem: "guard disabled: Claude Code version has no proof"},
+		{name: "a proof by another trierarch", detected: "2.1.293", proof: "0.46.0", wantProblem: "guard disabled: Claude Code version has no proof"},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			harness, running := aGuardedHarness(t)
+			file := filepath.Join(t.TempDir(), "detected.json")
+			if err := (detection.File{Path: file}).Save(detection.Detected{"claude-code": {Version: example.detected, DetectedAt: detection.Timestamp(detectedNow), Options: map[string]config.Option{}, GuardProof: example.proof}}); err != nil {
+				t.Fatal(err)
+			}
+			harness.GuardVersion = func(ctx context.Context) string {
+				return aClaudeCode().detector().GuardVersion(ctx, file, proofTrierarch)
+			}
+			hookRan := false
+			harness.RunHook = func(ctx context.Context, command string, call []byte) (string, int) {
+				hookRan = true
+				return refusingHook(ctx, command, call)
+			}
+			withKeptRules(t, harness, aRuleSet)
+			entry := anEntry(t)
+			entry.HasStarted = true
+
+			if got := problemOf(t, harness, entry); got != example.wantProblem {
+				t.Fatalf("GuardProblem = %q, want %q", got, example.wantProblem)
+			}
+			err := harness.Launch(entry, false, "launch-2")
+
+			if example.wantProblem == "" {
+				if err != nil || len(running.started) != 1 || !hookRan {
+					t.Fatalf("Launch = %v, started %d, self-check ran %t, want it started after its self-check", err, len(running.started), hookRan)
+				}
+				return
+			}
+			var disabled *guard.DisabledError
+			if !errors.As(err, &disabled) || disabled.Error() != example.wantProblem || len(running.started) != 0 {
+				t.Fatalf("Launch = %v, started %d, want %q and nothing started", err, len(running.started), example.wantProblem)
+			}
+		})
+	}
+}
+
+func TestAHostSessionWithoutARuleSetStartsWithoutAProof(t *testing.T) {
+	harness, running := aGuardedHarness(t)
+	harness.GuardVersion = func(context.Context) string { return "" }
+	withKeptRules(t, harness, `{"shipId":"`+scout+`","settingsVersion":0,"sets":[]}`)
+	entry := anEntry(t)
+
+	if got := problemOf(t, harness, entry); got != "" {
+		t.Fatalf("GuardProblem = %q, want none", got)
+	}
+	if err := harness.Launch(entry, true, "launch-1"); err != nil || len(running.started) != 1 {
+		t.Fatalf("Launch = %v, started %d, want it started", err, len(running.started))
 	}
 }
