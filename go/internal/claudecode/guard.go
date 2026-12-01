@@ -192,6 +192,25 @@ func (h Harness) containerIsGuarded(ctx context.Context, entry reconciler.Entry)
 	return true, nil
 }
 
+// noGuardProof is why a session on the host whose rules carry a set does not start: detection did not prove the guard of the installed
+// Claude Code version with this trierarch (guard design 7.3, D10). Its self-check does not stand in for the proof.
+var noGuardProof = &guard.DisabledError{Reason: "Claude Code version has no proof"}
+
+// hostIsProven is nil when the entry's session on the host may start: its kept rules carry no set, or the installed Claude Code version
+// is proven. Rules it cannot read are an error; none kept yet start as before: the pass waits for them before a start.
+func (h Harness) hostIsProven(ctx context.Context, entry reconciler.Entry) error {
+	kept, err := (guardfile.Store{Guards: h.Guards}).Resolution(ctx, entry.ShipID)
+	switch {
+	case err != nil:
+		return fmt.Errorf("claude-code reads its guard rules: %w", err)
+	case kept == nil || !kept.HasSets:
+		return nil
+	case h.GuardVersion == nil || h.GuardVersion(ctx) == "":
+		return noGuardProof
+	}
+	return nil
+}
+
 // GuardProblem is why the entry's session cannot start guarded, "" when it can: the first settings file it would load that disables
 // hooks (in a container, only for a request with a rule set, its ship's home's user settings and its folder's),, `disableAllHooks`, or in the managed settings `allowManagedHooksOnly`, which leaves the guard's hook out too. The request is
 // given back with it (design 4.6). Settings it cannot read within ctx are an error: the session does not start until they are read.
@@ -204,6 +223,12 @@ func (h Harness) GuardProblem(ctx context.Context, entry reconciler.Entry) (stri
 		} else if err != nil || !isGuarded {
 			return "", err
 		}
+	} else if err := h.hostIsProven(ctx, entry); err != nil {
+		var disabled *guard.DisabledError
+		if errors.As(err, &disabled) {
+			return disabled.Error(), nil
+		}
+		return "", err
 	}
 	flags, err := h.Settings().LaunchFlags(entry.Options)
 	if err != nil {
