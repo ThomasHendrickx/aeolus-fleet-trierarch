@@ -190,6 +190,7 @@ func checkCall(ctx context.Context, at paths.Paths, shipID string, now func() ti
 		Activity:  guardfile.ToolCalls{Guards: at.Guard, ShipID: shipID},
 		Now:       now,
 		Home:      home,
+		Tmp:       os.Getenv("TMPDIR"),
 		Boundary:  guard.Boundary{ShipFolder: view.path(shipFolder), Repositories: repositories},
 		Protected: protected,
 	}

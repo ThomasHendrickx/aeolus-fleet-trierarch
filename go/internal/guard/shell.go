@@ -62,8 +62,12 @@ type state struct {
 	gitEnv map[string]word
 }
 
-func newState(cwd, home string) *state {
-	return &state{cwd: cwd, vars: map[string]string{"HOME": home}, gitEnv: map[string]word{}}
+func newState(cwd, home, tmp string) *state {
+	vars := map[string]string{"HOME": home}
+	if tmp != "" {
+		vars["TMPDIR"] = tmp
+	}
+	return &state{cwd: cwd, vars: vars, gitEnv: map[string]word{}}
 }
 
 func (s *state) copy() *state {
@@ -87,6 +91,7 @@ func (s *state) merge(other *state) {
 // analyzer reads shell input into its analysis.
 type analyzer struct {
 	home  string
+	tmp   string
 	out   *analysis
 	depth int
 }
@@ -100,13 +105,13 @@ func parseShell(source string) (*syntax.File, error) {
 }
 
 // analyzeShell reads the shell input of a call run in cwd.
-func analyzeShell(source, cwd, home string) (*analysis, error) {
+func analyzeShell(source, cwd, home, tmp string) (*analysis, error) {
 	file, err := parseShell(source)
 	if err != nil {
 		return nil, err
 	}
-	a := &analyzer{home: home, out: &analysis{links: map[string]string{}}}
-	a.stmts(file.Stmts, newState(cwd, home))
+	a := &analyzer{home: home, tmp: tmp, out: &analysis{links: map[string]string{}}}
+	a.stmts(file.Stmts, newState(cwd, home, tmp))
 	return a.out, nil
 }
 
@@ -795,7 +800,7 @@ func (a *analyzer) literalStdin(input shellInput) (string, bool) {
 	}
 	switch redirect.Op {
 	case syntax.WordHdoc:
-		value := a.word(redirect.Word, newState("", a.home))
+		value := a.word(redirect.Word, newState("", a.home, a.tmp))
 		return value.text, value.literal
 	case syntax.Hdoc, syntax.DashHdoc:
 		if redirect.Hdoc == nil {
