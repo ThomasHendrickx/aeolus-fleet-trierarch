@@ -51,7 +51,7 @@ func TestOneReceiveForAnAskPassesAnotherAsksAnswerAheadOfIt(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	out, err := p.PermissionReply(ctx, folder, "second")
+	out, err := p.ApprovalReply(ctx, folder, "second")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestOneReceiveDoesNotDrainQueuedPlainMessagesBehindAnotherAsksAnswer(t *tes
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	if _, err := p.PermissionReply(ctx, folder, "second"); err != nil {
+	if _, err := p.ApprovalReply(ctx, folder, "second"); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()

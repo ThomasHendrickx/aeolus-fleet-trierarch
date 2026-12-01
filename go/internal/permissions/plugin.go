@@ -177,7 +177,7 @@ func (p *PluginQuestions) Finish(ctx context.Context, ship string, reply Reply, 
 	if err != nil {
 		return err
 	}
-	if err := session.Plugin.FinishPermissionReply(ctx, session.Folder, reply.DeliveryID, take); err != nil {
+	if err := session.Plugin.FinishApprovalReply(ctx, session.Folder, reply.DeliveryID, take); err != nil {
 		return err
 	}
 	if take {
@@ -217,5 +217,5 @@ func (p *PluginQuestions) receive(ctx context.Context, ship, id string, question
 		}
 		return true
 	})
-	return question.Plugin.PermissionReply(ctx, question.Folder, others...)
+	return question.Plugin.ApprovalReply(ctx, question.Folder, others...)
 }

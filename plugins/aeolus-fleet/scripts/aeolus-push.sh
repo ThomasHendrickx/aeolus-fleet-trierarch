@@ -156,9 +156,10 @@ force() {
   hand_entry "$id" "forced: handed ${id} over"
 }
 
-# Permission replies stay received until the trierarch checks the current owner.
-# No hand-over or busy marker is produced while the permission call waits.
-permission_candidate() {
+# Answers to approval requests stay received until the trierarch checks them
+# against the current owner (approval path 4.3); taking one produces no
+# hand-over and no busy marker.
+approval_candidate() {
   local dir file state delivery question
   dir="$(aeolus_store_dir)" || return 1
   for file in "$dir"/*.state; do
@@ -182,7 +183,7 @@ permission_candidate() {
 
 # Whether the delivery just stored, if unmarked as seen, is a received answer
 # to one of the asks named.
-permission_others_answer() {
+approval_others_answer() {
   local dir id="$1" delivery question
   shift
   dir="$(aeolus_store_dir)" || return 1
@@ -196,8 +197,8 @@ permission_others_answer() {
   return 1
 }
 
-permission_receive() {
-  permission_candidate "$@" && return 0
+approval_receive() {
+  approval_candidate "$@" && return 0
   # Leave locally held messages out of the next receive, so one plain
   # message cannot keep the owner's later answer behind it indefinitely.
   local dir file held='' separator='' stored
@@ -210,7 +211,7 @@ permission_receive() {
   done
   # push_receive's exit on an empty inbox belongs to this subshell only.
   (push_receive "{\"max\":1,\"excluding\":[${held}]}") >/dev/null
-  permission_candidate "$@" && return 0
+  approval_candidate "$@" && return 0
   # What it stored is another open ask's answer: read on at once, for this
   # ask's own may follow it, rather than answer empty and wait out a backoff.
   # Only that delivery counts: queued plain messages must not keep it going.
@@ -219,15 +220,15 @@ permission_receive() {
     stored="${file##*/}"; stored="${stored%.state}"
     aeolus_is_delivery_id "$stored" || continue
     case ",${held}," in *",\"${stored}\","*) continue ;; esac
-    if permission_others_answer "$stored" "$@"; then
-      permission_receive "$@"
+    if approval_others_answer "$stored" "$@"; then
+      approval_receive "$@"
       return
     fi
   done
   printf '{}\n'
 }
 
-permission_finish() {
+approval_finish() {
   local dir output sender
   id="${2:-}"
   aeolus_is_delivery_id "$id" || exit 2
@@ -247,9 +248,25 @@ permission_finish() {
   fi
 }
 
+# Tells the idle session one line of the trierarch's own, read from stdin, such
+# as an approval's outcome (approval path 4.7): the turn is marked busy, as a
+# hand-over marks it, and the line printed for the trierarch to type. Exits 1,
+# printing nothing, while the turn is not idle: the line waits for the next.
+tell() {
+  local line
+  line="$(cat)"
+  [ -n "$line" ] || exit 2
+  aeolus_is_idle || exit 1
+  aeolus_mark_turn busy
+  aeolus_report_turn "$(aeolus_identity_read "$identity")"
+  aeolus_log "$identity" wake "told the session a line of the trierarch's own"
+  printf '%s\n' "$line"
+}
+
 case "${1:-}" in
-  permission-receive) shift; permission_receive "$@" ;;
-  permission-finish) permission_finish "$@" ;;
+  approval-receive) shift; approval_receive "$@" ;;
+  approval-finish) approval_finish "$@" ;;
+  tell) tell ;;
   permission-context)
     if id="$(aeolus_store_first confirmed handed onceMore)"; then
       cat "$(aeolus_store_dir)/$id.json"
@@ -266,7 +283,7 @@ case "${1:-}" in
     exit 0
     ;;
   *)
-    echo "usage: aeolus-push.sh hand|force|died|permission-context|permission-receive|permission-finish" >&2
+    echo "usage: aeolus-push.sh hand|force|died|tell|permission-context|approval-receive|approval-finish" >&2
     exit 2
     ;;
 esac
