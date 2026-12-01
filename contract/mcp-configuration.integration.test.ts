@@ -215,13 +215,10 @@ describe('the approval check behind the permission tool', () => {
     expect(await aPermissionCall(permission, 'npm ci')).toEqual({ behavior: 'deny', message: ASKED });
   });
 
-  it('asks nobody for a ship with no person at the root of its owner chain, and tells its session so', async () => {
+  it('asks nobody for a ship with no person at the root of its owner chain, from its first call on, and tells its session so', async () => {
     const { scout, permission } = await aPermissionSession({ isOwnedByAPerson: false });
-    const session = sessionOf(machine, 'scout');
 
-    await aPermissionCall(permission, 'npm publish');
-
-    await expect.poll(() => session.turns().some(({ prompt }) => prompt.includes("No person at the root of this ship's owner chain: Run `npm publish` was not asked.")), { timeout: ANSWERED_WITHIN_MS }).toBe(true);
+    expect(await aPermissionCall(permission, 'npm publish')).toEqual({ behavior: 'deny', message: "no person at the root of this ship's owner chain: nobody is asked" });
     expect(await aPermissionCall(permission, 'npm publish')).toEqual({ behavior: 'deny', message: "no person at the root of this ship's owner chain: nobody is asked" });
     expect(await fleet.database.message.count({ where: { senderShipId: scout, contentType: 'application/vnd.aeolus.question+json' } })).toBe(0);
   });
