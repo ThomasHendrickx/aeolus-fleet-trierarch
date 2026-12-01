@@ -144,7 +144,7 @@ func (d Detector) Detect(ctx context.Context, version string, previous *detectio
 	var confirmed []string
 	isAnyConfirmed := false
 	for _, model := range models {
-		args := []string{"exec", "--skip-git-repo-check", "-m", model.Slug, probePrompt}
+		args := []string{"exec", "--skip-git-repo-check", "-m", model.Slug, noApprovals, probePrompt}
 		switch probeOutcomeOf(d.Run(ctx, detection.Command{Program: d.program(), Args: args, Dir: folder, Timeout: ProbeTimeout})) {
 		case probeConfirmed:
 			isAnyConfirmed = true
