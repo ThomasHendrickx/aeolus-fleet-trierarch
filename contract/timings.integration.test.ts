@@ -15,6 +15,13 @@ import { PASS_INTERVAL_MS, PRODUCTION_FIRST_RESTART_DELAY_MS, PRODUCTION_INIT_ST
 
 /** How much later than its timing a pass or init's return may come, for the work of a pass and init's polls: under a second, so a timing a second longer fails. */
 const LATE_BY_AT_MOST_MS = 1_000;
+/**
+ * How much later than its 10 s wait init's report may come. The span runs from the service's start to the test seeing init's process
+ * exit, so a loaded machine (the full suite runs many trierarch processes at once) adds scheduling delay to init's polls, its exit and
+ * the test's own wake-up: 11.1 s was measured against a 1 s bound (#687). 5 s still fails a wait of 15 s or more, which is what the
+ * upper bound proves: init does not wait longer than the production value. The lower bound, unchanged, proves it waits the full 10 s.
+ */
+const INIT_REPORTED_LATE_BY_AT_MOST_MS = 5_000;
 const CREWED_WITHIN_MS = 30_000;
 /** How often the tests look at the trierarch's files. */
 const LOOK_EVERY_MS = 50;
@@ -105,7 +112,7 @@ describe('at its production timings, the trierarch', () => {
     const serviceStartedAt = statSync(join(machine.machine, 'systemd', 'pid')).mtimeMs;
     const waited = reportedAt - serviceStartedAt;
     expect(waited).toBeGreaterThanOrEqual(PRODUCTION_INIT_STABILITY_MS);
-    expect(waited).toBeLessThan(PRODUCTION_INIT_STABILITY_MS + LATE_BY_AT_MOST_MS);
+    expect(waited).toBeLessThan(PRODUCTION_INIT_STABILITY_MS + INIT_REPORTED_LATE_BY_AT_MOST_MS);
   });
 
   it('runs its passes 5 s apart', async () => {
