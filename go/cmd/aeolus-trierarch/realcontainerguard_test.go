@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -148,6 +147,13 @@ func TestARealClaudeCodeSessionInAContainerDoesNotRunACallWhenTheGuardCrashes(t 
 // does not start.
 func TestARealClaudeCodeSessionInAContainerWhoseHookDoesNotReachItsShipsSocketDoesNotStart(t *testing.T) {
 	session := aRealContainerSession(t, realNoRm)
+	// A model proxy port, which no call reaches: the session does not start.
+	if err := os.MkdirAll(session.at.Proxy, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(modelproxy.FilesOf(session.at.Proxy).Port, []byte("9"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	running, wired, sockets, _ := session.wire(t)
 	t.Cleanup(func() { _ = running.Stop(session.entry.ShipID) })
 	sockets.Close(session.entry.ShipID, session.entry.ShipFolder)
@@ -193,12 +199,7 @@ func TestARealClaudeCodeGuardProofPassesInAContainerOfTheSessionImage(t *testing
 
 func TestARealClaudeCodeSessionInAContainerDoesNotRunACallWhenTheGuardMissesItsDeadline(t *testing.T) {
 	session := aRealContainerSession(t, realNoTouch)
-	// A refusal kept through a pipe no one reads hangs until the socket's deadline answers.
-	refusals := filepath.Join(guardfile.Folder(session.at.Guard, session.entry.ShipID), "refusals.jsonl")
-	if err := syscall.Mkfifo(refusals, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { releaseRefusalWriters(t, refusals) })
+	session.isStateStalledOnStart = true
 
 	result := session.run(t)
 
@@ -207,33 +208,26 @@ func TestARealClaudeCodeSessionInAContainerDoesNotRunACallWhenTheGuardMissesItsD
 	}
 }
 
-// refusalWriterWait is how long a refusal writer blocked on the refusals pipe has to end once the pipe has a reader.
-const refusalWriterWait = 10 * time.Second
-
-// releaseRefusalWriters gives the refusals pipe a reader, so every refusal writer blocked opening it goes on and ends, and fails the
-// test when none was blocked on it, or one is still at it after refusalWriterWait.
-func releaseRefusalWriters(t *testing.T, pipe string) {
+// stallState puts a pipe no one writes in place of the state file once the session started, after the check before its first turn:
+// each read of it hangs until the guard's deadline answers. The readers left waiting on it end with the test.
+func stallState(t *testing.T, file string) {
 	t.Helper()
-	stacks := make([]byte, 1<<20)
-	if written := runtime.Stack(stacks, true); !strings.Contains(string(stacks[:written]), "guardfile.Refusals.Append") {
-		t.Errorf("no refusal writer is blocked on %s, want the deadline to come from the refusal kept through it", pipe)
+	if err := os.Rename(file, file+".kept"); err != nil {
+		t.Fatal(err)
 	}
-	reader, err := os.OpenFile(pipe, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		t.Errorf("open the refusals pipe for reading: %v", err)
-		return
+	if err := syscall.Mkfifo(file, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	defer func() { _ = reader.Close() }()
-	for until := time.Now().Add(refusalWriterWait); ; time.Sleep(50 * time.Millisecond) {
-		written := runtime.Stack(stacks, true)
-		if !strings.Contains(string(stacks[:written]), "guardfile.Refusals.Append") {
-			return
+	t.Cleanup(func() {
+		for until := time.Now().Add(10 * time.Second); time.Now().Before(until); {
+			writer, err := os.OpenFile(file, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+			if err != nil {
+				return
+			}
+			_ = writer.Close()
+			time.Sleep(50 * time.Millisecond)
 		}
-		if time.Now().After(until) {
-			t.Errorf("a refusal writer is still blocked on %s %s after it got a reader:\n%s", pipe, refusalWriterWait, stacks[:written])
-			return
-		}
-	}
+	})
 }
 
 // realContainerSession is a ship crewed in its ship's folder with its rules kept, on a trierarch whose sessions run in containers.
@@ -244,6 +238,8 @@ type realContainerSession struct {
 	image string
 	// isSocketClosedOnStart closes the ship's socket once its session started, after the check before its first turn.
 	isSocketClosedOnStart bool
+	// isStateStalledOnStart stalls the state file once its session started, after the check before its first turn.
+	isStateStalledOnStart bool
 	// isGuardCrashing makes the guard panic on every call but the check before the first turn.
 	isGuardCrashing bool
 }
@@ -325,6 +321,9 @@ func (s *realContainerSession) runTouch(t *testing.T, target, marker string) rea
 	}
 	if s.isSocketClosedOnStart {
 		sockets.Close(s.entry.ShipID, s.entry.ShipFolder)
+	}
+	if s.isStateStalledOnStart {
+		stallState(t, s.at.State)
 	}
 
 	events := ""
