@@ -288,6 +288,9 @@ func (h Harness) Launch(entry reconciler.Entry, isFirstStart bool, launchID stri
 		guardSettings := ""
 		if h.isInContainers() {
 			guardSettings, err = h.containerGuardSettings(entry, configured)
+			if err == nil {
+				err = h.containerSelfCheck(entry)
+			}
 		} else {
 			guardSettings, err = h.writeGuardSettings(entry.ShipID, configured)
 			if err == nil {

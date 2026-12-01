@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -156,12 +157,16 @@ func (h Harness) NeedsGuardRules() bool { return h.isInContainers() }
 // containerGuardSettings are the guard's settings for the entry's session in a container, as JSON for its command line: the guard
 // folder stays out of the container's reach.
 func (h Harness) containerGuardSettings(entry reconciler.Entry, configured map[string]any) (string, error) {
-	socket := filepath.Join(paths.ShipSockets(h.guardSockets, entry.ShipID, entry.ShipFolder), paths.SocketFile)
-	text, err := GuardSettings(ContainerGuardCommand(socket), configured)
+	text, err := GuardSettings(ContainerGuardCommand(h.containerSocketOf(entry)), configured)
 	if err != nil {
 		return "", fmt.Errorf("make the guard settings: %w", err)
 	}
 	return string(text), nil
+}
+
+// containerSocketOf is the ship's socket, at the same path on the host and in its container.
+func (h Harness) containerSocketOf(entry reconciler.Entry) string {
+	return filepath.Join(paths.ShipSockets(h.guardSockets, entry.ShipID, entry.ShipFolder), paths.SocketFile)
 }
 
 // guardReadWait is how long a launch waits on the ship's kept rules: rules that stall start nothing.
@@ -378,24 +383,46 @@ func shellQuoted(word string) string {
 const selfCheckWait = guardTimeout * time.Second
 
 // selfCheck runs the session's installed hook on a known-forbidden call before its first turn, with no model call (guard design
-// 7.3): a write to its own guard settings, which the guard refuses as protected whatever the rules. Any other answer, a call that
-// runs, a guard that failed or a program that is gone, is guard.ErrCheckFailed: the session does not start. The call names
-// guard.SelfCheckSession, so its refusal is not kept as one of the ship's.
+// 7.3): a write to its own guard settings, which the guard refuses as protected whatever the rules.
 func (h Harness) selfCheck(entry reconciler.Entry, settings string) error {
-	call, err := json.Marshal(map[string]any{
-		"session_id": guard.SelfCheckSession, "cwd": entry.Folder, "hook_event_name": "PreToolUse",
-		"tool_name": "Write", "tool_input": map[string]any{"file_path": settings, "content": ""},
-	})
-	if err != nil {
-		return err
-	}
 	run := h.RunHook
 	if run == nil {
 		run = shellHook
 	}
+	command := GuardCommand(h.Program, entry.ShipID, h.Config)
+	return checkHook(entry, settings, func(ctx context.Context, call []byte) (string, int) { return run(ctx, command, call) })
+}
+
+// containerSelfCheck runs the session's hook in its container on a known-forbidden call before its first turn (guard design 7.3, #631):
+// a write to the user settings of its home, which the guard refuses as protected whatever the rules. A runtime that runs no hook in a
+// container fails it.
+func (h Harness) containerSelfCheck(entry reconciler.Entry) error {
+	hooks, ok := h.Runtime.(interface {
+		RunHook(ctx context.Context, shipID string, folder string, shipFolder string, command string, call []byte) (string, int)
+	})
+	if !ok {
+		return fmt.Errorf("claude-code cannot run the hook of %s in its container: %w", entry.ShipID, guard.ErrCheckFailed)
+	}
+	command := ContainerGuardCommand(h.containerSocketOf(entry))
+	return checkHook(entry, path.Join(container.SessionHome, ".claude", "settings.json"), func(ctx context.Context, call []byte) (string, int) {
+		return hooks.RunHook(ctx, entry.ShipID, entry.Folder, entry.ShipFolder, command, call)
+	})
+}
+
+// checkHook runs the hook on a write to the protected file, a call that names guard.SelfCheckSession, so its refusal is not kept as one
+// of the ship's. Any answer but its refusal as protected, a call that runs, a guard that failed or a program that is gone, is
+// guard.ErrCheckFailed: the session does not start.
+func checkHook(entry reconciler.Entry, protected string, run func(ctx context.Context, call []byte) (string, int)) error {
+	call, err := json.Marshal(map[string]any{
+		"session_id": guard.SelfCheckSession, "cwd": entry.Folder, "hook_event_name": "PreToolUse",
+		"tool_name": "Write", "tool_input": map[string]any{"file_path": protected, "content": ""},
+	})
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), selfCheckWait)
 	defer cancel()
-	stderr, code := run(ctx, GuardCommand(h.Program, entry.ShipID, h.Config), call)
+	stderr, code := run(ctx, call)
 	if code != 2 || !strings.HasPrefix(stderr, "Refused by the guard: protected: ") {
 		return fmt.Errorf("claude-code's installed hook for %s did not refuse a known-forbidden call: %w", entry.ShipID, guard.ErrCheckFailed)
 	}

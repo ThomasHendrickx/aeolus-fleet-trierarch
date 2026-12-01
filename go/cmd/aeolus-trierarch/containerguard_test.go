@@ -24,7 +24,7 @@ func TestInContainersClaudeCodeStartsARequestWithARuleSetGuardedThroughItsShipsS
 		t.Fatal(err)
 	}
 	running := &startedSessions{}
-	wired, _, err := harnessesOf(configuration, at, map[string]string{"AEOLUS_PLUGIN_ROOT": pluginRoot}, t.TempDir(), "/usr/local/bin/aeolus-trierarch", running, modelproxy.Runtime{Folder: at.Proxy}, &offers{configured: configuration})
+	wired, _, err := harnessesOf(configuration, at, map[string]string{"AEOLUS_PLUGIN_ROOT": pluginRoot}, t.TempDir(), "/usr/local/bin/aeolus-trierarch", hookingSessions{running}, modelproxy.Runtime{Folder: at.Proxy}, &offers{configured: configuration})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,4 +47,13 @@ func TestInContainersClaudeCodeStartsARequestWithARuleSetGuardedThroughItsShipsS
 	if want := "--unix-socket '" + filepath.Join(at.Sockets, realContainerShip, "fleet.sock") + "'"; !strings.Contains(command, want) {
 		t.Fatalf("command %s, want the guard hook asking %s", command, want)
 	}
+}
+
+// hookingSessions are sessions in containers whose ship's hook refuses the check before the first turn, as the guard does.
+type hookingSessions struct {
+	*startedSessions
+}
+
+func (hookingSessions) RunHook(context.Context, string, string, string, string, []byte) (string, int) {
+	return "Refused by the guard: protected: /home/ubuntu/.claude/settings.json.\n", 2
 }
