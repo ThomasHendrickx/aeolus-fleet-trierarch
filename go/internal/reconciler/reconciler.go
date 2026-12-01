@@ -140,6 +140,8 @@ type Entry struct {
 	GuardWaitSince string `json:"guardWaitSince,omitempty"`
 	// GuardReported is the settings version and refusal count of the guard status last reported for it, as `<version>:<count>`.
 	GuardReported string `json:"guardReported,omitempty"`
+	// ApprovalsReported is the revision of its approvals last reported with its crew status.
+	ApprovalsReported int `json:"approvalsReported,omitempty"`
 	// RefusalsReported is how many of its guard's refusals were reported as its session's activity, counted over its guard folder.
 	RefusalsReported int `json:"refusalsReported,omitempty"`
 	// ToolCallsReported is the byte offset of the last guard decision accepted by the fleet.

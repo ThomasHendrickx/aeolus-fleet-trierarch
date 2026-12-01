@@ -16,6 +16,7 @@ type someApprovals struct {
 	runs     []string
 	lines    map[string][]string
 	revision map[string]int
+	onEnd    func(ship string)
 }
 
 func (a *someApprovals) Run(_ context.Context, ship approval.Ship) {
@@ -23,6 +24,9 @@ func (a *someApprovals) Run(_ context.Context, ship approval.Ship) {
 }
 
 func (a *someApprovals) End(_ context.Context, ship approval.Ship) {
+	if a.onEnd != nil {
+		a.onEnd(ship.ID)
+	}
 	a.fleet.calls = append(a.fleet.calls, "approvals end "+ship.ID)
 }
 

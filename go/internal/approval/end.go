@@ -51,6 +51,8 @@ func (a *Approvals) LineHanded(ship string, line string) error {
 type Status struct {
 	Open   int            `json:"open"`
 	Recent []RecentStatus `json:"recent"`
+	// Revision changes whenever what the crew status shows does.
+	Revision int `json:"-"`
 }
 
 // RecentStatus is one ended request in the crew status.
@@ -76,7 +78,7 @@ func (a *Approvals) Status(ship string) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	status := Status{Open: len(state.Requests), Recent: []RecentStatus{}}
+	status := Status{Open: len(state.Requests), Recent: []RecentStatus{}, Revision: state.Revision}
 	for _, recent := range state.Recent {
 		status.Recent = append(status.Recent, RecentStatus{At: fleetTime(recent.At), Action: recent.Action, Trigger: recent.Trigger, Outcome: recent.Outcome, DecidedBy: recent.DecidedBy, Chain: recent.Chain})
 	}

@@ -343,8 +343,8 @@ type Pass struct {
 	Paths paths.Paths
 	// Seen keeps the last successful pass on the machine.
 	Seen SeenStore
-	// EndPermissions finishes a stopped ship's withdrawals before its identity or lease ends.
-	EndPermissions func(string)
+	// Approvals are each ship's approvals: asked and answered each pass, ended with its request; none asks none.
+	Approvals Approvals
 	Fleet          Fleet
 	Sessions       Sessions
 	Harnesses      map[string]Harness
@@ -490,6 +490,8 @@ func (p Pass) Run(ctx context.Context) error {
 		return err
 	}
 	state = p.reportUsageLimits(state)
+	// Answers are taken out of the plugin's store before any hand-over of this pass.
+	p.askApprovals(ctx, state)
 	snapshot := seen.Snapshot{Ships: map[string]seen.Ship{}}
 	next, actions, err := p.reconcile(ctx, state, &snapshot)
 	if err != nil {
@@ -526,7 +528,10 @@ func (p Pass) Run(ctx context.Context) error {
 	}
 	p.tidyRepositories()
 	p.emptyTrash()
-	p.writeActivities(ctx, next, p.reportGuards(ctx, next))
+	p.tellApprovals(next)
+	refusals := p.reportGuards(ctx, next)
+	next = p.reportApprovals(ctx, next)
+	p.writeActivities(ctx, next, refusals)
 	if p.Seen != nil {
 		snapshot.PassAt = p.Now().UTC().Format(isoMillis)
 		if err := p.Seen.Save(snapshot); err != nil {
@@ -834,6 +839,7 @@ func (p Pass) carryOut(ctx context.Context, state reconciler.State, action recon
 		if err := p.stop(action.ShipID); err != nil {
 			return state, err
 		}
+		p.endApprovals(ctx, *action.Entry)
 		if err := p.endWorkspace(*action.Entry); err != nil {
 			return state, err
 		}
@@ -1132,6 +1138,7 @@ func (p Pass) release(ctx context.Context, state reconciler.State, entry reconci
 	if err := p.stop(entry.ShipID); err != nil {
 		return state, err
 	}
+	p.endApprovals(ctx, entry)
 	ship, err := p.Fleet.Ship(entry.ShipID)
 	if err != nil {
 		return state, err
@@ -1178,6 +1185,7 @@ func (p Pass) giveBack(state reconciler.State, shipID string, settingsVersion in
 		if err := p.stop(shipID); err != nil {
 			return state, err
 		}
+		p.endApprovals(context.Background(), *entry)
 	}
 	name, err := p.Fleet.Name()
 	if err != nil {
@@ -1703,11 +1711,5 @@ func fleetTime(text string) string {
 }
 
 func (p Pass) stop(ship string) error {
-	if err := p.Sessions.Stop(ship); err != nil {
-		return err
-	}
-	if p.EndPermissions != nil {
-		p.EndPermissions(ship)
-	}
-	return nil
+	return p.Sessions.Stop(ship)
 }

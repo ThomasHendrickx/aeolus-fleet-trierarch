@@ -420,7 +420,9 @@ func TestARunningStatusCarriesTheShipsApprovals(t *testing.T) {
 
 func TestAStatusOtherThanRunningCarriesNoApprovals(t *testing.T) {
 	recorded, client := aFleetAnswering(t, map[string]string{"/api/v1/fleet/reportCrewStatus": `{}`})
-	client.Approvals = func(string) (approval.Status, bool) { return approval.Status{Open: 1, Recent: []approval.RecentStatus{}}, true }
+	client.Approvals = func(string) (approval.Status, bool) {
+		return approval.Status{Open: 1, Recent: []approval.RecentStatus{}}, true
+	}
 
 	if err := client.WriteStatus(scout, "crewing", 0, ""); err != nil {
 		t.Fatal(err)
