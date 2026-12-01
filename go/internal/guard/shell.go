@@ -60,6 +60,8 @@ type state struct {
 	vars map[string]string
 	// gitEnv are the GIT_* variables set, literal or not: git reads them.
 	gitEnv map[string]word
+	// Git passes command-scoped configuration through to shell aliases.
+	hasPushConfig bool
 }
 
 func newState(cwd, home string) *state {
@@ -67,7 +69,10 @@ func newState(cwd, home string) *state {
 }
 
 func (s *state) copy() *state {
-	return &state{cwd: s.cwd, vars: maps.Clone(s.vars), gitEnv: maps.Clone(s.gitEnv)}
+	copy := *s
+	copy.vars = maps.Clone(s.vars)
+	copy.gitEnv = maps.Clone(s.gitEnv)
+	return &copy
 }
 
 // merge keeps what both paths through the input agree on.
@@ -411,7 +416,9 @@ func init() {
 func (a *analyzer) git(c runCall) {
 	read := readGit(invocation{name: c.name, args: c.args, env: c.env, state: c.state})
 	if read.shellAlias != "" {
-		a.script(read.shellAlias, "git alias", c.state.copy())
+		aliasState := c.state.copy()
+		aliasState.hasPushConfig = read.hasPushConfig
+		a.script(read.shellAlias, "git alias", aliasState)
 	}
 }
 
