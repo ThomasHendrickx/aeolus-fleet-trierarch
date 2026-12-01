@@ -132,3 +132,38 @@ func TestAnOpenRequestIsKeptAcrossARestart(t *testing.T) {
 		t.Fatalf("check after a restart = %+v, want still waiting", got)
 	}
 }
+
+func TestAFirstCallBeforeTheOwnerRootIsReadAsksNobodyAndReadsIt(t *testing.T) {
+	f := newUnreadFixture()
+	f.owners.owner = Owner{Kind: "argo", Root: "argo"}
+	if got := f.check(t, aBashCall("npm publish")); got != refused("the approvals of this ship could not be read: nobody is asked") {
+		t.Fatalf("check = %+v, want nobody asked", got)
+	}
+	state := f.state(t)
+	if len(state.Requests) != 0 || state.OwnerRoot != "argo" {
+		t.Fatalf("state = %+v, want no request and the root read", state)
+	}
+	if got := f.check(t, aBashCall("npm publish")); got != refused("no person at the root of this ship's owner chain: nobody is asked") {
+		t.Fatalf("retry = %+v, want no person at the root", got)
+	}
+}
+
+func TestReadingTheOwnerRootKeepsIt(t *testing.T) {
+	f := newUnreadFixture()
+	f.owners.owner = Owner{Kind: "argo", Root: "argo"}
+	if err := f.approvals.ReadOwnerRoot(t.Context(), aShipID); err != nil {
+		t.Fatal(err)
+	}
+	if root := f.state(t).OwnerRoot; root != "argo" {
+		t.Fatalf("root = %q, want argo", root)
+	}
+}
+
+func TestTheFirstRunAfterAStartReadsTheOwnerRootAgainWithNothingOpen(t *testing.T) {
+	f := newFixture()
+	f.owners.owner = Owner{Kind: "argo", Root: "argo"}
+	f.run(t)
+	if root := f.state(t).OwnerRoot; root != "argo" {
+		t.Fatalf("root = %q, want argo read at the first run", root)
+	}
+}

@@ -79,9 +79,11 @@ type fakeAsker struct {
 	asks      []asked
 	failAsks  int
 	withdrawn []string
-	replies   []Reply
-	taken     []string
-	kept      []string
+	// failWithdraws is how many withdrawals fail before one goes through.
+	failWithdraws int
+	replies       []Reply
+	taken         []string
+	kept          []string
 }
 
 func (a *fakeAsker) Task(context.Context, string) (Task, error) { return a.task, nil }
@@ -96,6 +98,10 @@ func (a *fakeAsker) Ask(_ context.Context, ship string, question Question) (stri
 }
 
 func (a *fakeAsker) Withdraw(_ context.Context, _ string, questionID string) error {
+	if a.failWithdraws > 0 {
+		a.failWithdraws--
+		return errors.New("the fleet did not answer")
+	}
 	a.withdrawn = append(a.withdrawn, questionID)
 	return nil
 }
@@ -152,7 +158,17 @@ type fixture struct {
 	ids        int
 }
 
+// newFixture is a crewed ship whose owner chain has a person at its root, as the trierarch read it before its session started.
 func newFixture() *fixture {
+	f := newUnreadFixture()
+	if err := f.store.Save(aShipID, State{OwnerRoot: RootPerson}); err != nil {
+		panic(err)
+	}
+	return f
+}
+
+// newUnreadFixture is a ship whose owner root the trierarch has not read yet.
+func newUnreadFixture() *fixture {
 	f := &fixture{store: newMemoryStore(), owners: &fakeOwners{owner: aPersonOwner()}, asker: &fakeAsker{}}
 	f.approvals = f.over(f.store)
 	return f

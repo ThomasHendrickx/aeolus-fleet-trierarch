@@ -338,3 +338,60 @@ func TestAPersonOwnersAnswerIsAPersonsWhateverItCarries(t *testing.T) {
 		t.Fatalf("decidedBy = %+v, want a person", decided)
 	}
 }
+
+func TestAnUnansweredRequestIsWithdrawnAndAskedOfTheNewOwnerWhenTheOwnerChanges(t *testing.T) {
+	f := newFixture()
+	f.check(t, aBashCall("rm -rf build"))
+	f.run(t)
+	first := f.asker.lastAsked(t)
+	f.owners.owner = Owner{ShipID: aNewOwnerID, Name: "thomas-phone", Kind: "person", Root: "person"}
+	f.run(t)
+	if !slices.Equal(f.asker.withdrawn, []string{first.ID}) {
+		t.Fatalf("withdrawn = %v, want the former owner's question", f.asker.withdrawn)
+	}
+	if second := f.asker.lastAsked(t); second.OwnerID != aNewOwnerID || second.ID == first.ID {
+		t.Fatalf("asked = %+v, want a new question to the new owner", second)
+	}
+}
+
+func TestAnUnansweredRequestIsWithdrawnAndEndsNotAskedWhenTheRootTurnsArgo(t *testing.T) {
+	f := newFixture()
+	f.check(t, aBashCall("rm -rf build"))
+	f.run(t)
+	first := f.asker.lastAsked(t)
+	f.owners.owner = Owner{ShipID: aNewOwnerID, Name: "orchestrator", Kind: "agent", Root: "argo"}
+	f.run(t)
+	state := f.state(t)
+	if !slices.Equal(f.asker.withdrawn, []string{first.ID}) || len(state.Requests) != 0 || state.Recent[0].Outcome != "not-asked" {
+		t.Fatalf("withdrawn = %v, state = %+v, want withdrawn and not asked", f.asker.withdrawn, state)
+	}
+	if !slices.Equal(state.Lines, []string{"No person at the root of this ship's owner chain: Run `rm -rf build` was not asked."}) {
+		t.Fatalf("lines = %q", state.Lines)
+	}
+}
+
+func TestAnAnswerWhenTheRootIsNowArgoWithdrawsTheQuestion(t *testing.T) {
+	f := newFixture()
+	f.check(t, aBashCall("rm -rf build"))
+	f.run(t)
+	question := f.asker.lastAsked(t)
+	f.owners.owner.Root = "argo"
+	f.asker.answer(question, anOwnerID, answerOf(question, 1))
+	f.run(t)
+	if !slices.Equal(f.asker.withdrawn, []string{question.ID}) {
+		t.Fatalf("withdrawn = %v, want the question withdrawn", f.asker.withdrawn)
+	}
+}
+
+func TestTheCurrentOwnersAnswerToAQuestionSentToTheFormerOwnerIsNotCounted(t *testing.T) {
+	f := newFixture()
+	f.check(t, aBashCall("rm -rf build"))
+	f.run(t)
+	first := f.asker.lastAsked(t)
+	f.owners.owner = Owner{ShipID: aNewOwnerID, Name: "thomas-phone", Kind: "person", Root: "person"}
+	f.asker.answer(first, aNewOwnerID, answerOf(first, 1))
+	f.run(t)
+	if got := f.check(t, aBashCall("rm -rf build")); got.IsAllowed || len(f.state(t).Grants) != 0 {
+		t.Fatalf("retry = %+v, grants %+v, want the answer not counted", got, f.state(t).Grants)
+	}
+}
