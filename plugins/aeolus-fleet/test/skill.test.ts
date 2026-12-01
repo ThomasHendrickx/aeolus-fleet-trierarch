@@ -150,6 +150,7 @@ describe('the crew-a-ship skill', () => {
       expect(skill).toContain('Before you decide, read `whoami` afresh');
       expect(skill).toContain('when its `ownerRoot` is not `person`, do not decide: pass it up');
       expect(skill).toContain('answers the child with the no-person denial and asks nobody');
+      expect(skill).toContain('decide only a request whose sender is the ship its `approval.chain` lists last');
     }
   });
 
