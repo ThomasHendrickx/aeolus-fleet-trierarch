@@ -72,7 +72,9 @@ type gitCall struct {
 	// unresolvable is what keeps it from being read, "" when nothing does.
 	unresolvable string
 	// shellAlias is the shell command of a !alias it runs.
-	shellAlias string
+	shellAlias       string
+	pushDestinations []PushDestination
+	hasPushConfig    bool
 }
 
 func (g *gitCall) act(action string) { g.actions[action] = true }
@@ -83,6 +85,7 @@ func readGit(run invocation) gitCall {
 	result := gitCall{actions: map[string]bool{}}
 	env := map[string]word{}
 	if run.state != nil {
+		result.hasPushConfig = run.state.hasPushConfig
 		for name, value := range run.state.gitEnv {
 			env[name] = value
 		}
@@ -153,6 +156,10 @@ func readGit(run invocation) gitCall {
 		return result
 	}
 	for range maxNesting {
+		// Git gives its built-in push commands precedence over aliases.
+		if args[0].text == "push" || args[0].text == "send-pack" {
+			break
+		}
 		value, ok := aliases[args[0].text]
 		if !ok {
 			break
@@ -205,6 +212,9 @@ func (g *gitCall) readEnv(env map[string]word) string {
 			if strings.Contains(lower, "core.hookspath") {
 				g.act(gitSkipHooks)
 			}
+			// Git accepts both a quoted key/value pair and separately
+			// quoted keys and values. Treat possible keys conservatively.
+			g.hasPushConfig = g.hasPushConfig || strings.Contains(lower, "remote.") || strings.Contains(lower, "url.")
 		case strings.HasPrefix(name, "GIT_CONFIG_KEY_"):
 			if !value.literal || strings.HasPrefix(strings.ToLower(value.text), "alias.") {
 				return described + " for git"
@@ -220,6 +230,9 @@ func (g *gitCall) readConfig(key string, aliases map[string]string, value string
 	lower := strings.ToLower(key)
 	if lower == "core.hookspath" {
 		g.act(gitSkipHooks)
+	}
+	if strings.HasPrefix(lower, "remote.") || strings.HasPrefix(lower, "url.") {
+		g.hasPushConfig = true
 	}
 	if alias, ok := strings.CutPrefix(lower, "alias."); ok && aliases != nil {
 		aliases[alias] = value
@@ -316,6 +329,9 @@ func (g *gitCall) readCommand(command string, args []word) {
 	switch command {
 	case "push", "send-pack":
 		g.readPush(words)
+		if !g.hasPushConfig {
+			g.pushDestinations = readPushDestinations(args)
+		}
 	case "commit":
 		g.act(gitCommit)
 		for _, w := range words {
@@ -480,7 +496,7 @@ func (g *gitCall) readConfigCommand(words []gitWord) {
 // judgeGit checks the set's git rules against one git command.
 func judgeGit(set *Set, run invocation) *verdict {
 	denied := set.Rules.Git.Deny
-	if len(denied) == 0 || run.name != "git" {
+	if run.name != "git" {
 		return nil
 	}
 	read := readGit(run)
@@ -489,7 +505,16 @@ func judgeGit(set *Set, run invocation) *verdict {
 			return &verdict{rule: "git.deny " + action, set: set}
 		}
 	}
-	if read.unresolvable != "" {
+	if read.actions[gitPush] {
+		if len(read.pushDestinations) == 0 {
+			return mechanism("unresolvable: push destination")
+		}
+		if refusal := judgePush(set, read.pushDestinations); refusal != nil {
+			return refusal
+		}
+	}
+	push := set.Rules.Git.Push
+	if read.unresolvable != "" && (len(denied) > 0 || len(push.Allow) > 0 || len(push.Deny) > 0) {
 		return mechanism("unresolvable: " + read.unresolvable)
 	}
 	return nil
