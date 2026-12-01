@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"time"
 	"strings"
 	"sync"
 	"testing"
@@ -60,6 +61,33 @@ func TestRunRunsAPassEveryIntervalUntilItIsStopped(t *testing.T) {
 
 	if code != 0 || passes != 3 {
 		t.Fatalf("code %d after %d passes", code, passes)
+	}
+}
+
+func TestRunWaitsTheWholePassIntervalAfterEachPassHoweverLongItTook(t *testing.T) {
+	machine, _, _ := aMain(t)
+	Main(setupWords(), machine)
+	stop := make(chan struct{})
+	machine.Stop = stop
+	machine.PassEvery = 5 * time.Second
+	waits := []time.Duration{}
+	machine.After = func(wait time.Duration) <-chan time.Time {
+		waits = append(waits, wait)
+		if len(waits) == 3 {
+			close(stop)
+		}
+		elapsed := make(chan time.Time)
+		return elapsed
+	}
+	machine.NewPass = func(paths.Paths, crew.File, config.Configuration) (func(ctx context.Context, isKeyCutOff bool) error, error) {
+		return func(context.Context, bool) error { return nil }, nil
+	}
+
+	_, code := Main([]string{"run"}, machine)
+
+	want := []time.Duration{5 * time.Second, 5 * time.Second, 5 * time.Second}
+	if code != 0 || !slices.Equal(waits, want) {
+		t.Fatalf("code %d, waits %v, want %v: the wait starts when a pass ends, so a pass's own work adds to the gap between two passes", code, waits, want)
 	}
 }
 
