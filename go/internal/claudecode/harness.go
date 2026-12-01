@@ -77,6 +77,9 @@ type Harness struct {
 	Guards string
 	// Config is the trierarch's configuration file as it runs, which guard check protects; empty for the default one.
 	Config string
+	// RunHook runs a hook command with the call on its stdin, as Claude Code runs it, and answers its stderr and exit code; the shell
+	// when nil.
+	RunHook func(ctx context.Context, command string, call []byte) (stderr string, exitCode int)
 	// guardSockets holds the sockets of the ships crewed before the ship folders, through which a session in a container has its calls
 	// checked on the host; empty when no session in a container can start guarded (see WithContainerGuard).
 	guardSockets string
@@ -283,6 +286,9 @@ func (h Harness) Launch(entry reconciler.Entry, isFirstStart bool, launchID stri
 			guardSettings, err = h.containerGuardSettings(entry, configured)
 		} else {
 			guardSettings, err = h.writeGuardSettings(entry.ShipID, configured)
+			if err == nil {
+				err = h.selfCheck(entry, guardSettings)
+			}
 		}
 		if err != nil {
 			return err

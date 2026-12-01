@@ -2,6 +2,7 @@ package claudecode
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/guard"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/guardfile"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/paths"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/reconciler"
@@ -190,4 +192,34 @@ func (s realGuardedSession) run(t *testing.T, program string) realGuardResult {
 	}
 	_, statErr := os.Stat(marker)
 	return realGuardResult{ran: statErr == nil, output: string(output)}
+}
+
+func TestTheInstalledHookOfTheBuiltTrierarchPassesTheSelfCheckAndAMissingOneFailsIt(t *testing.T) {
+	session := aRealGuardedSession(t, noTouch)
+	entry := reconciler.Entry{ShipID: realGuardShip, Folder: session.folder}
+	for _, example := range []struct {
+		name, program string
+		wantsFailed   bool
+	}{
+		{name: "the built trierarch", program: session.program},
+		{name: "a program that is gone", program: filepath.Join(t.TempDir(), "gone"), wantsFailed: true},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			harness := Harness{Program: example.program, Guards: session.at.Guard}
+			settings, err := harness.writeGuardSettings(realGuardShip, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HOME", session.home)
+
+			err = harness.selfCheck(entry, settings)
+
+			if errors.Is(err, guard.ErrCheckFailed) != example.wantsFailed {
+				t.Fatalf("selfCheck = %v, want failed %t", err, example.wantsFailed)
+			}
+		})
+	}
+	if refusals, err := os.ReadFile(filepath.Join(guardfile.Folder(session.at.Guard, realGuardShip), "refusals.jsonl")); err == nil && len(refusals) > 0 {
+		t.Fatalf("refusals %s, want the self-check kept out of them", refusals)
+	}
 }

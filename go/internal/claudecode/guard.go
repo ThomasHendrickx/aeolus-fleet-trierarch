@@ -1,11 +1,13 @@
 package claudecode
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -334,4 +336,51 @@ func disablesHooks(text []byte, isManaged bool) bool {
 // shellQuoted is the word in single quotes, each of its own single quotes kept.
 func shellQuoted(word string) string {
 	return "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
+}
+
+// selfCheckWait is how long the self-check waits on the installed hook: its timeout in Claude Code.
+const selfCheckWait = guardTimeout * time.Second
+
+// selfCheck runs the session's installed hook on a known-forbidden call before its first turn, with no model call (guard design
+// 7.3): a write to its own guard settings, which the guard refuses as protected whatever the rules. Any other answer, a call that
+// runs, a guard that failed or a program that is gone, is guard.ErrCheckFailed: the session does not start. The call names
+// guard.SelfCheckSession, so its refusal is not kept as one of the ship's.
+func (h Harness) selfCheck(entry reconciler.Entry, settings string) error {
+	call, err := json.Marshal(map[string]any{
+		"session_id": guard.SelfCheckSession, "cwd": entry.Folder, "hook_event_name": "PreToolUse",
+		"tool_name": "Write", "tool_input": map[string]any{"file_path": settings, "content": ""},
+	})
+	if err != nil {
+		return err
+	}
+	run := h.RunHook
+	if run == nil {
+		run = shellHook
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), selfCheckWait)
+	defer cancel()
+	stderr, code := run(ctx, GuardCommand(h.Program, entry.ShipID, h.Config), call)
+	if code != 2 || !strings.HasPrefix(stderr, "Refused by the guard: protected: ") {
+		return fmt.Errorf("claude-code's installed hook for %s did not refuse a known-forbidden call: %w", entry.ShipID, guard.ErrCheckFailed)
+	}
+	return nil
+}
+
+// shellHook runs a hook command as Claude Code does, with the shell, the call on its stdin.
+func shellHook(ctx context.Context, command string, call []byte) (string, int) {
+	run := exec.CommandContext(ctx, "sh", "-c", command)
+	run.Stdin = bytes.NewReader(call)
+	var stderr bytes.Buffer
+	run.Stderr = &stderr
+	run.WaitDelay = time.Second
+	err := run.Run()
+	var exited *exec.ExitError
+	switch {
+	case err == nil:
+		return stderr.String(), 0
+	case errors.As(err, &exited) && ctx.Err() == nil:
+		return stderr.String(), exited.ExitCode()
+	default:
+		return stderr.String(), -1
+	}
 }

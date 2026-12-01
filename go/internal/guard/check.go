@@ -6,6 +6,7 @@ package guard
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -255,6 +256,10 @@ func cut(text string, n int) string {
 	}
 	return string([]rune(text)[:n])
 }
+
+// ErrCheckFailed means a session's installed hook did not refuse the known-forbidden call before its first turn (guard design 7.3):
+// its request is given back with it.
+var ErrCheckFailed = errors.New("guard check failed")
 
 // DisabledError means a turn could not start with its required guard.
 type DisabledError struct {
