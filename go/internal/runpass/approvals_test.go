@@ -2,11 +2,13 @@ package runpass
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/approval"
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/fleet"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/reconciler"
 )
 
@@ -17,17 +19,34 @@ type someApprovals struct {
 	lines    map[string][]string
 	revision map[string]int
 	onEnd    func(ship string)
+	// endErr is what each end answers, as when a withdrawal fails.
+	endErr error
+	// onReadRoot sees each read of the owner root.
+	onReadRoot func(ship string)
 }
 
 func (a *someApprovals) Run(_ context.Context, ship approval.Ship) {
 	a.runs = append(a.runs, ship.ID+" "+ship.Name)
 }
 
-func (a *someApprovals) End(_ context.Context, ship approval.Ship) {
+func (a *someApprovals) End(_ context.Context, ship approval.Ship) error {
 	if a.onEnd != nil {
 		a.onEnd(ship.ID)
 	}
 	a.fleet.calls = append(a.fleet.calls, "approvals end "+ship.ID)
+	return a.endErr
+}
+
+func (a *someApprovals) Forget(_ context.Context, ship approval.Ship) {
+	a.fleet.calls = append(a.fleet.calls, "approvals forget "+ship.ID)
+}
+
+func (a *someApprovals) ReadOwnerRoot(_ context.Context, ship string) error {
+	if a.onReadRoot != nil {
+		a.onReadRoot(ship)
+	}
+	a.fleet.calls = append(a.fleet.calls, "approvals read root "+ship)
+	return nil
 }
 
 func (a *someApprovals) NextLine(ship string) (string, bool) {
@@ -93,7 +112,7 @@ func TestARequestGivenBackEndsItsApprovalsBeforeItGoes(t *testing.T) {
 	}
 }
 
-func TestARequestNoLongerAssignedHereEndsItsApprovals(t *testing.T) {
+func TestARequestNoLongerAssignedHereForgetsItsApprovals(t *testing.T) {
 	pass := aRunPass(t)
 	withApprovals(pass)
 	pass.crewed(t)
@@ -101,7 +120,7 @@ func TestARequestNoLongerAssignedHereEndsItsApprovals(t *testing.T) {
 
 	pass.run(t)
 
-	if !slices.Contains(pass.fleet.calls, "approvals end "+scout) {
+	if !slices.Contains(pass.fleet.calls, "approvals forget "+scout) {
 		t.Fatalf("calls %q", pass.fleet.calls)
 	}
 }
@@ -114,7 +133,9 @@ func TestARestartOfTheSessionKeepsItsApprovals(t *testing.T) {
 
 	pass.run(t)
 
-	if slices.Contains(pass.fleet.calls, "approvals end "+scout) {
+	if slices.ContainsFunc(pass.fleet.calls, func(call string) bool {
+		return call == "approvals end "+scout || call == "approvals forget "+scout
+	}) {
 		t.Fatalf("calls %q, want the approvals kept", pass.fleet.calls)
 	}
 }
@@ -170,5 +191,70 @@ func TestAChangeInTheApprovalsWritesTheCrewStatusOnce(t *testing.T) {
 	statuses := slices.DeleteFunc(slices.Clone(pass.fleet.calls), func(call string) bool { return !strings.HasPrefix(call, "status "+scout+" running") })
 	if len(statuses) != 1 {
 		t.Fatalf("calls %q, want one crew status for the change", pass.fleet.calls)
+	}
+}
+
+func TestTheOwnerRootIsReadBeforeTheSessionStarts(t *testing.T) {
+	pass := aRunPass(t)
+	approvals := withApprovals(pass)
+	isRead := false
+	approvals.onReadRoot = func(ship string) {
+		isRead = true
+		if ship != scout || len(pass.harness.launches) != 0 {
+			t.Errorf("read the root of %s after %d launches, want before its session starts", ship, len(pass.harness.launches))
+		}
+	}
+	pass.fleet.requests = []reconciler.Request{aRequest("")}
+
+	pass.run(t)
+
+	if !isRead || len(pass.harness.launches) != 1 {
+		t.Fatalf("read %v, launches %d", isRead, len(pass.harness.launches))
+	}
+}
+
+func TestAReleaseWhoseWithdrawalFailsKeepsTheLeaseAndTriesAgainAtTheNextPass(t *testing.T) {
+	pass := aRunPass(t)
+	approvals := withApprovals(pass)
+	pass.crewed(t)
+	pass.fleet.requests = []reconciler.Request{aRequest("releasing")}
+	approvals.endErr = errors.New("question not withdrawn")
+
+	_ = pass.pass.Run(context.Background())
+
+	if slices.Contains(pass.fleet.calls, "release "+scout) {
+		t.Fatalf("calls %q, want the lease kept while a withdrawal fails", pass.fleet.calls)
+	}
+	approvals.endErr = nil
+	pass.run(t)
+	if !slices.Contains(pass.fleet.calls, "release "+scout) {
+		t.Fatalf("calls %q, want released once withdrawn", pass.fleet.calls)
+	}
+}
+
+func TestAShipReleasedElsewhereForgetsItsApprovalsBeforeItIsCrewedAgain(t *testing.T) {
+	pass := aRunPass(t)
+	withApprovals(pass)
+	pass.releasedElsewhere(t)
+
+	pass.run(t)
+
+	forgotten := slices.Index(pass.fleet.calls, "approvals forget "+scout)
+	registered := slices.IndexFunc(pass.fleet.calls, func(call string) bool { return strings.HasPrefix(call, "register "+scout) })
+	if forgotten < 0 || registered < 0 || forgotten > registered {
+		t.Fatalf("calls %q, want the approvals forgotten before it registers again", pass.fleet.calls)
+	}
+}
+
+func TestAShipRetiredBeforeItsCrewForgetsItsApprovals(t *testing.T) {
+	pass := aRunPass(t)
+	withApprovals(pass)
+	pass.fleet.ships[scout] = fleet.Ship{Name: "scout", Status: "retired"}
+	pass.fleet.requests = []reconciler.Request{aRequest("")}
+
+	pass.run(t)
+
+	if !slices.Contains(pass.fleet.calls, "approvals forget "+scout) {
+		t.Fatalf("calls %q, want the approvals forgotten", pass.fleet.calls)
 	}
 }
