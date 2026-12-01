@@ -125,3 +125,54 @@ func TestTheBypassesOfDiscardWorkAreClosed(t *testing.T) {
 		{"a trap", "trap 'git stash' EXIT", discardWorkDenied},
 	})
 }
+
+// A commit that skips hooks is still a commit: the set denies commit, and the
+// refusal names it, whichever way the hooks are skipped.
+func TestACommitThatSkipsHooksIsStillTheCommitAction(t *testing.T) {
+	runBypasses(t, `{"git":{"deny":["commit"]}}`, []bypass{
+		{"--no-verify", "git commit --no-verify -m x", commitDenied},
+		{"-n", "git commit -n -m x", commitDenied},
+		{"the hooks path on the command line", "git -c core.hooksPath=/dev/null commit -m x", commitDenied},
+		{"the hooks path from the environment", "git --config-env=core.hooksPath=HOOKS commit -m x", commitDenied},
+	})
+}
+
+// The execution boundary (docs/trierarch.md, "What the guard cannot see"): the
+// guard reads a call, not the program it starts. Literal interpreter code and a
+// script file run, so a commit or a discard made inside them is not refused;
+// only code that cannot be read before it runs is unresolvable. A container
+// session limits what such a program reaches.
+func TestWhatAProgramDoesIsBeyondTheGitActionRules(t *testing.T) {
+	for _, command := range []string{
+		`python3 -c 'import subprocess; subprocess.run(["git", "commit", "-m", "x"])'`,
+		`node -e 'require("child_process").execSync("git commit -m x")'`,
+		`perl -e 'system("git commit -m x")'`,
+		`python3 -c 'import subprocess; subprocess.run(["git", "stash"])'`,
+		`node -e 'require("child_process").execSync("git reset --hard")'`,
+		"sh ./commit.sh",
+		"./commit.sh",
+		"source ./commit.sh",
+	} {
+		t.Run(command, func(t *testing.T) {
+			checker, _ := aChecker(aSet("rules", "abcdef1", `{"git":{"deny":["commit","discard-work"]}}`))
+			allowed(t, checker, aShellCall(command))
+		})
+	}
+}
+
+func TestInterpreterCodeBuiltAtRunTimeIsUnresolvableUnderTheGitActionRules(t *testing.T) {
+	runBypasses(t, `{"git":{"deny":["commit","discard-work"]}}`, []bypass{
+		{"python -c from a variable", `python3 -c "$CODE"`, `Refused by the guard: unresolvable: python3 -c of "$CODE".`},
+		{"node -e from a substitution", `node -e "$(cat commit.js)"`, `Refused by the guard: unresolvable: node -e of "$(cat commit.js)".`},
+		{"a script written, then run as a shell script from stdin", "echo 'git commit -m x' | sh", "Refused by the guard: unresolvable: sh script from stdin."},
+	})
+}
+
+// A script a call writes and runs in the same call is read when the shell
+// reads it as input; a file it only names is not.
+func TestAScriptWrittenInTheSameCallIsReadWhenTheShellReadsItAsInput(t *testing.T) {
+	runBypasses(t, `{"git":{"deny":["commit","discard-work"]}}`, []bypass{
+		{"a heredoc script with a commit", "sh <<'EOF'\ngit commit -m x\nEOF", commitDenied},
+		{"a heredoc script with a discard", "sh <<'EOF'\ngit stash\nEOF", discardWorkDenied},
+	})
+}
