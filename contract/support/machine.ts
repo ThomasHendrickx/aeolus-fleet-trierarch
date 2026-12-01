@@ -276,8 +276,8 @@ const SESSION_HOME = '/home/ubuntu';
 /**
  * `podman`, rootless unless `podman-rootful`, with pasta unless
  * `podman-no-pasta`: `info` as Podman says how it runs; `run` writes down its words (`containers/<name>.run`, one per line)
- * and runs the command after the image as the container would, in its
- * workdir, with nothing of the caller's environment but its PATH, the env
+ * and runs the command after the image as the container would, after its
+ * `--entrypoint` when it names one, in its workdir when it names one, with nothing of the caller's environment but its PATH, the env
  * file's variables and the ones passed on, and the folder mounted at
  * /home/ubuntu as its HOME; its first process's pid is the container's
  * (`containers/<name>.pid`), which `inspect`, `ps`, `kill` and `rm` read;
@@ -315,11 +315,12 @@ esac
 words=("$@")
 shift
 environment=(PATH="$PATH")
-home= workdir= envFile= container=
+home= workdir= envFile= container= entrypoint=
 while [ $# -gt 0 ]; do
   case "$1" in
     --rm|-i|--read-only|--*=*) shift ;;
     --name) container="$2"; shift 2 ;;
+    --entrypoint) entrypoint="$2"; shift 2 ;;
     --volume) [ "\${2#*:}" = '${SESSION_HOME}' ] && home="\${2%%:*}"; shift 2 ;;
     --env) if [[ "$2" == *=* ]]; then environment+=("$2"); else environment+=("$2=\${!2}"); fi; shift 2 ;;
     --workdir) workdir="$2"; shift 2 ;;
@@ -329,10 +330,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 printf '%s\\n' "\${words[@]}" > "$containers/$container.run"
-while IFS= read -r line; do environment+=("$line"); done < "$envFile"
+[ -n "$envFile" ] && while IFS= read -r line; do environment+=("$line"); done < "$envFile"
 [ -n "$home" ] && environment+=(HOME="$home")
 echo $$ > "$containers/$container.pid"
-cd "$workdir" || exit 125
+[ -z "$workdir" ] || cd "$workdir" || exit 125
+[ -z "$entrypoint" ] || set -- "$entrypoint" "$@"
 exec env -i "\${environment[@]}" "$@"
 `;
 }
