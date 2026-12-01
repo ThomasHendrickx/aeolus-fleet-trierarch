@@ -49,7 +49,7 @@ Everything of the trierarch lives under `~/.aeolus/trierarch/`.
 | A session's hold, one folder per ship: `hold.pid`, `hold.sock`, the harness's `session-id`, `harness-sessions`, the pid of each harness process the hold started, whose process session it leads, `events.jsonl` and its one rotated backup `events.jsonl.1`, holding harness output (for Copilot its stderr lines too, as `aeolus.stderr`), for a session on an API key its `proxy-token` (mode 600), the token the model proxy takes from it while its hold runs, for a session crewed with MCP servers its `mcp-access` (mode 600), its token at the MCP proxy, the servers it may reach and the fleet and plugin ship of the MCP configuration it started under, and for Claude Code and Copilot on the host its `mcp-config.json` (mode 600), the configuration `--mcp-config` or Copilot's `--additional-mcp-config` names (a container sees it read-only at the same path, the one file of that folder it sees), for a session given secret variables (Codex's token at the MCP proxy) on the host its `secret-env.json` (mode 600), whose values its hold hands the harness, and for a session in a container its `session.env` (mode 600), the model token and the session's environment, its secret variables too, its container is run with | `~/.aeolus/trierarch/sessions/<shipId>/` | The hold of that session |
 | The model proxy's `proxy.pid` and `port`: it listens on loopback on the same port across its starts (headless H16), the MCP proxy on the same port; and `key-states.json`, each harness's key state the vendor's answers set, for the key file it was said of (api keys K8), never a key | `~/.aeolus/trierarch/proxy/` | The model proxy |
 | Every ship's files, one folder per ship, mode 700, holding no secret (trierarch.md, "The ship's folder"): `<shipId>/repositories/`, its ship folder, where its session starts: the root AGENTS.md and CLAUDE.md a link to it and one link per skill of its repositories in `.claude/skills` and `.agents/skills`, written at every start, `main/` and each `sub-repos/<repository>/`, each a worktree, or a clone with the container runtime, mounted at its own path into its container; `<shipId>/home/`, with the container runtime its home, mounted as its container's home: its identity, Claude Code's files and its conversations (decision 0039); `<shipId>/sockets/fleet.sock`, its fleet socket, the folder mounted at its own path into its container. Kept in its entry as it is crewed fresh, and removed whole through the trash beside it on every path its workspace goes; a repository a new settings version no longer names goes into that trash alone | `~/.aeolus/trierarch/ships/` (the configuration's `shipsRoot` overrides it) | The trierarch, and the ship's session |
-| Each ship's guard folder, mode 700, apart from the ship folders so a ship folder's removal or sweep never takes its rules: `rules.json`, the rules the trierarch plugin's ship sent; `settings.json`, the session's settings with the guard hook; `refusals.jsonl`, its refusals (trierarch.md, "Guarded sessions"). Every write to it is refused by guard check, and it is removed with the request on release | `~/.aeolus/trierarch/guard/<shipId>/` | The trierarch, and guard check for the refusals |
+| Each ship's guard folder, mode 700, apart from the ship folders so a ship folder's removal or sweep never takes its rules: `rules.json`, the rules the trierarch plugin's ship sent; `settings.json`, the session's settings with the guard hook; `refusals.jsonl`, its refusals (trierarch.md, "Guarded sessions"); `approvals/approvals.json`, its approvals ("Approval check"). Every write to it is refused by guard check, and it is removed with the request on release | `~/.aeolus/trierarch/guard/<shipId>/` | The trierarch, and guard check for the refusals |
 | The worktrees of the ships crewed before the ship folders, one folder per ship: `<root>/<repository>/<ship>`; removed on the same paths, the root swept for strays beside `ships/` | `~/.aeolus/trierarch/worktrees/`, or under a configured `shipsRoot` | The trierarch |
 | With the container runtime, the home of a ship crewed before the ship folders, mode 700, mounted as its container's home; removed with its identity, as on a release, through the trash beside it (decision 0039) | `~/.aeolus/trierarch/homes/<shipId>/` | The trierarch, and the ship's session in its container |
 | The socket of a ship crewed before the ship folders, in a folder only its owner opens, which goes with it | `~/.aeolus/trierarch/sockets/<shipId>/fleet.sock` | The trierarch |
@@ -220,65 +220,75 @@ neither the session nor a descendant of the current trierarch. It hands each
 permission call to the trierarch through `proxy/permissions.sock`, a private Unix
 socket (mode 600), outside the folders mounted into sessions. The channel
 checks the ship's running hold and its session's MCP token and permission-server
-access. The trierarch reads the ship's current crew token from its state and
-calls `/api/v1/ship/whoami` as that ship. The proxy receives the decision, never a crew token. No owner result is cached. While the
-trierarch is down, the call is denied.
+access. The proxy receives the decision, never a crew token. While the
+trierarch is down, the call is denied with
+`the approval check could not be reached: nobody is asked`.
 
-Each `ask` result is one text content containing an allow or deny JSON decision.
-The trierarch asks the person owner through `aeolus-ask.sh`, with the model the
-session started with, its handed task and the tool input. Only a matching reply
-from the owner `whoami` names when it arrives counts:
+The permission tool is one entrance of the approval check (below): each call is
+answered at once, one text content with an allow or deny JSON decision, with no
+hold, no progress stream and nothing asked while the call waits, whatever the
+owner's kind. A grant allows with `updatedInput` unchanged; every other outcome
+denies with the check's reason. No native session rule is added: a session
+grant answers allow each time Claude Code asks. Claude Code lists refused
+actions in `permission_denials`.
 
-- Argo owner: `this ship's owner is argo: nobody is asked`.
-- Person owner: a streamed wait of at most 30 minutes. Option 1 allows with
-  `updatedInput` unchanged; option 2 also adds a session rule. Option 3 denies
-  with the owner's note or `The owner denied it.` A note alone denies with the
-  note. Without an answer: `not answered in 30 minutes; the question was withdrawn`.
-- An unreadable owner, including a failed private-channel call:
-  `could not read this ship's owner: nobody is asked`.
+## Approval check
 
-The proxy streams server-sent events with `notifications/progress` every 20
-seconds on the call's `progressToken`. The trierarch owns the injected-clock
-30-minute limit. A cancellation notification or connection close cancels the
-private call and stops its timers; no wait survives a proxy restart. The turn
-stays busy while the tool runs.
+One check in the trierarch answers every "may this session do X?" from the
+ship's state alone, and never calls the fleet while a call waits (aeolus-fleet
+`docs/design/approval-path`, sections 4.2 and 4.3). For a call (harness, tool
+and its whole, unmasked input, compared whatever the input's key order) it
+answers, in this order:
 
-While waiting, the report is working with `waiting for its owner: <title>`.
-The title names the tool and command or path, flattened and cut to the report
-note's limit. On every end the entry report's state and note return, unless a
-newer report replaced the waiting report. A crew with no report returns to
-working with an empty note. Task, step and details stay untouched. Reporting
-is best effort: failures are logged and leave the wait and its outcome intact.
+1. A grant for the exact call allows; a once-grant is used up.
+2. With `argo` as the owner chain's root, as the last `whoami` the trierarch
+   read stored it: `no person at the root of this ship's owner chain: nobody is asked`,
+   recorded `not-asked`. The refusal reads `whoami` again in the background, so
+   a root turned `person` lets the next retry be asked.
+3. An open request for the exact call: `still waiting for your owner on this exact action`.
+4. Otherwise the request is recorded and refused:
+   `asked your owner; a yes lets you retry this exact action`.
 
-`aeolus-push.sh permission-receive` receives into the plugin's store without
-handing a line. The reply must name both the question UUID and its message in
-`inReplyTo`. `permission-finish` acknowledges it, and takes a counted answer
-out before hand-over. Other replies stay for ordinary hand-over after the busy
-turn and are logged with their sender. Locally held deliveries are excluded
-from the next push receive, so a plain message cannot block a later answer.
-An answer to a withdrawn question is an ordinary message too. Replies to other
-open asks stay with those waits; plugin script access is serialized per ship,
-so separate ships never wait on the same store lock.
+A ship's approvals (its open requests, its grants, the lines its session is to
+be told and its last 20 outcomes) live in `approvals/approvals.json` in its
+guard folder: outside the worktree, kept across restarts, and protected as the
+guard's own state is. Nothing expires by time.
 
-When the former owner answers after the owner changed, that answer stays for
-ordinary hand-over. The trierarch withdraws the old ask and asks the current
-person owner afresh, keeping only the time left of the original wait. If the
-new owner is argo, it withdraws and denies with the argo-owned text instead.
-Every end without a counted answer withdraws the question from its original
-recipient. A counted answer is not withdrawn.
+Each pass, before any hand-over, the trierarch runs each running ship's
+approvals. It reads `whoami` (core 0.50.0: `ownerKind`, `ownerRoot`) before
+each send: with `argo` at the root the request ends `not-asked`; otherwise it
+asks the direct owner `whoami` names with `aeolus-ask.sh ask`, under the
+request's own uuid and with its `approval` field (the ship, the action with its
+known credentials masked and cut at 4 KB, why from the handed task, the
+trigger and the chain), stating the session's model. The question is built
+once and sent again unchanged, same uuid and key, until a send succeeds; the
+fleet not answering `whoami` counts as a failed send. Proposed: an input over
+4 KB is disclosed as `{"text": "<its JSON, cut>"}`, since a cut object is no
+object.
 
-Claude Code 2.1.323 was tried with the installed CLI and its real file tools.
-A filesystem-absolute path uses `//`: the rule for Write, Edit, MultiEdit and
-NotebookEdit is `Edit(//absolute/path)`, and a Read rule is
-`Read(//absolute/path)`. `Write(path)` does not match file writes; `/path`
-anchors at the settings source rather than the filesystem root. The test
-proves same-file reuse and a new ask for a different file. Pattern characters
-in file names stay literal; `?` uses `[\x3f]`, because an unescaped question
-mark also matches another character and `\?` does not match the literal path
-in the tried harness. The question names the same native rule as the result. Rules use
-`addRules`, behavior `allow`, destination `session`; no rule is saved to settings.
-A process restarted with `--continue` asks again. A Bash rule carries the exact
-command, but a command with redirection (`echo test > a.txt`) still asks again
-in the tried harness. Claude Code lists refused actions in `permission_denials`.
+`aeolus-push.sh approval-receive` receives an answer into the plugin's store
+without handing a line, and `approval-finish` acknowledges it, taking a counted
+answer out before hand-over or leaving another for ordinary hand-over. An
+answer counts only when it answers a request the ship holds open (its question
+and message), comes from the direct owner `whoami` names when it arrives, the
+root still reads `person`, and who decided agrees with the owner's kind: a
+person owner's answer is a person's, a bare agent or app answer is that
+owner's, and a relayed one names a person or a ship its chain lists after the
+owner. An answer from the former owner is not counted: its question is
+withdrawn and the current owner asked afresh. `whoami` not answering leaves the
+answer in the store, uncounted. Option 1 makes a once-grant, option 2 a session
+grant, option 3 or a note alone denies.
+
+The session is told the outcome in one line through `aeolus-push.sh tell`,
+which marks its turn busy, typed in only while its turn marker says idle; a
+busy turn gets it after: `Your owner allowed once: <action>. Retry this exact
+action.` (or `for this session`), `Your owner denied: <action>. <note>`, or
+`No person at the root of this ship's owner chain: <action> was not asked.`
+Each send and each counted answer is the session's `asked` or `answered`
+activity with the tool's name, and every running crew status states
+`approvals`: the open count and the last 20 outcomes. When the ship is
+released, its request given back or no longer assigned here, every open request
+is withdrawn and every grant removed, while its identity still holds; a session
+restart keeps them.
 
 `internal/ended` atomically keeps the last end beside `ships/`. The pass captures it while the exited hold's token files remain, using the same masked lines as `shipview`. A failure is logged without blocking restart. The reader includes the kept end even after the hold files are gone; a malformed or unreadable end leaves the remaining facts available.

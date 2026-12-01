@@ -1,6 +1,6 @@
 # Design: a session's permission question reaches its owner in the Aeolus app (#374)
 
-Status: the permission flow is built. The trierarch asks a person owner; an argo-owned ship is refused. See the [architecture](../architecture.md#claude-code-permission-tool) for the released behaviour.
+Status: the permission flow it designed, a held call of at most 30 minutes, is replaced by the approval check of aeolus-fleet's approval path design: the permission tool answers at once, any owner kind. See the [architecture](../architecture.md#approval-check) for the released behaviour.
 
 ## Purpose
 
