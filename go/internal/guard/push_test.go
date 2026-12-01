@@ -46,6 +46,41 @@ func TestPushDestinationResolutionAppliesWithAnySet(t *testing.T) {
 	allowed(t, unguarded, aShellCall("git push"))
 }
 
+func TestPushDestinationIsUnresolvableWithCommandScopedRemoteOrURLConfig(t *testing.T) {
+	const rules = `{"git":{"push":{"allow":[{"remote":"origin","branch":"run/*"}]}}}`
+	const unresolved = "Refused by the guard: unresolvable: push destination."
+	const push = "push origin HEAD:refs/heads/run/job"
+	for _, test := range []struct {
+		name, command string
+	}{
+		{"git -c push URL", "git -c remote.origin.pushurl=/other " + push},
+		{"git -c remote URL", "git -c remote.origin.url=/other " + push},
+		{"git -c URL rewrite", "git -c url./other.pushInsteadOf=/original " + push},
+		{"git --config-env", "git --config-env=Remote.origin.URL=DESTINATION " + push},
+		{"GIT_CONFIG_KEY", "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0=/other git " + push},
+		{"GIT_CONFIG_PARAMETERS", `GIT_CONFIG_PARAMETERS="'color.ui=never' 'url./other.pushInsteadOf'='/original'" git ` + push},
+		{"git shell alias", `git -c remote.origin.pushurl=/other -c 'alias.ship=!git ` + push + `' ship`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			checker, _ := aChecker(aSet("rules", "abcdef1", rules))
+			refusedAs(t, checker, aShellCall(test.command), unresolved)
+		})
+	}
+
+	t.Run("with an empty rule set", func(t *testing.T) {
+		checker, _ := aChecker(aSet("rules", "abcdef1", `{}`))
+		refusedAs(t, checker, aShellCall("git -c remote.origin.url=/other "+push), unresolved)
+	})
+	t.Run("with no rule sets", func(t *testing.T) {
+		checker, _ := aChecker()
+		allowed(t, checker, aShellCall("git -c remote.origin.url=/other "+push))
+	})
+	t.Run("with a command other than push", func(t *testing.T) {
+		checker, _ := aChecker(aSet("rules", "abcdef1", rules))
+		allowed(t, checker, aShellCall("git -c remote.origin.url=/other status"))
+	})
+}
+
 func TestPushDestinationsMustPassEverySet(t *testing.T) {
 	checker, _ := aChecker(
 		aSet("floor", "abcdef1", `{"git":{"push":{"deny":[{"remote":"*","branch":"main"}]}}}`),
