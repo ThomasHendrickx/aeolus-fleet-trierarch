@@ -51,13 +51,6 @@ func (s *memoryStore) Remove(ship string) error {
 	return nil
 }
 
-func (s *memoryStore) has(ship string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, ok := s.states[ship]
-	return ok
-}
-
 // fakeOwners answers whoami as the fleet would now.
 type fakeOwners struct {
 	owner Owner
