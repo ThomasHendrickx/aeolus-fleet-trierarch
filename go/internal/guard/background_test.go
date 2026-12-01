@@ -23,19 +23,43 @@ func TestABackgroundDenyRefusesEachFormThatStartsABackgroundProcess(t *testing.T
 		"setsid sleep 100",
 		"setsid -f sleep 100",
 		"sleep 100 & disown",
-		"disown",
 		"disown -h %1",
 		"true && nohup sleep 100",
 		"sudo nohup sleep 100",
 		"sh -c 'nohup sleep 100'",
 		"eval 'setsid sleep 100'",
 		"coproc sleep 100",
+		"alias bg='nohup sleep 100'; bg",
+		"alias bg='sleep 100 &'; bg",
+		"alias bg='setsid sleep 100'",
+		"alias bg='sleep 100 &'",
+		"alias a=b; alias bg='nohup sleep 100'",
+		"sh -c \"alias bg='nohup sleep 100'; bg\"",
 	}
 	for _, command := range commands {
 		t.Run(command, func(t *testing.T) {
 			checker, _ := aChecker(aSet("no-background", "abcdef1", noBackground))
 			refusedAs(t, checker, aShellCall(command), backgroundRefusal)
 		})
+	}
+}
+
+func TestABackgroundDenyRefusesAStandaloneDisown(t *testing.T) {
+	for _, command := range []string{"disown", "disown -h %1", "disown -a"} {
+		checker, _ := aChecker(aSet("no-background", "abcdef1", noBackground))
+		refusedAs(t, checker, aShellCall(command), backgroundRefusal)
+	}
+}
+
+func TestABackgroundDenyRefusesAnAliasThatCannotBeResolved(t *testing.T) {
+	checker, _ := aChecker(aSet("no-background", "abcdef1", noBackground))
+	refusedAs(t, checker, aShellCall(`alias bg="$X"`), "Refused by the guard: unresolvable: alias bg=\"$X\".")
+}
+
+func TestAnAliasWithoutABackgroundStartRunsUnderABackgroundDeny(t *testing.T) {
+	checker, _ := aChecker(aSet("no-background", "abcdef1", noBackground))
+	for _, command := range []string{"alias ll='ls -l'; ll", "alias nohup", "alias", "alias gs='git status'"} {
+		allowed(t, checker, aShellCall(command))
 	}
 }
 
@@ -63,6 +87,9 @@ func TestASetWithoutABackgroundDenyAllowsEachForm(t *testing.T) {
 		allowed(t, checker, aShellCall("nohup sleep 100"))
 		allowed(t, checker, aShellCall("setsid sleep 100"))
 		allowed(t, checker, aShellCall("sleep 1 & disown"))
+		allowed(t, checker, aShellCall("disown"))
+		allowed(t, checker, aShellCall("disown -h %1"))
+		allowed(t, checker, aShellCall("alias bg='nohup sleep 100'; bg"))
 		allowed(t, checker, aCall("Bash", map[string]any{"command": "npm test", "run_in_background": true}))
 	}
 }
