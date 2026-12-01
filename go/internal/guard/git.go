@@ -4,7 +4,7 @@ import (
 	"strings"
 )
 
-// The git actions of 4.1, a closed list.
+// The git actions of 4.1 and amendment 7.1, a closed list.
 const (
 	gitPush           = "push"
 	gitForcePush      = "force-push"
@@ -13,10 +13,12 @@ const (
 	gitDeleteBranch   = "delete-branch"
 	gitChangeRemote   = "change-remote"
 	gitChangeConfig   = "change-config"
+	gitCommit         = "commit"
+	gitDiscardWork    = "discard-work"
 )
 
 // gitActionOrder is the order a set's git rules are reported in.
-var gitActionOrder = []string{gitPush, gitForcePush, gitSkipHooks, gitRewriteHistory, gitDeleteBranch, gitChangeRemote, gitChangeConfig}
+var gitActionOrder = []string{gitPush, gitForcePush, gitSkipHooks, gitRewriteHistory, gitDeleteBranch, gitChangeRemote, gitChangeConfig, gitCommit, gitDiscardWork}
 
 // gitActions are the actions a set's git rules may deny.
 var gitActions = setOf(gitActionOrder)
@@ -39,10 +41,10 @@ var gitCommands = setOf(strings.Fields(`add am annotate apply archive bisect bla
 
 // gitActing are the commands whose words can make a denied action: a word
 // in them that is not literal is unresolvable, unless it is an option's value.
-var gitActing = setOf([]string{"push", "send-pack", "commit", "merge", "pull", "am", "rebase", "branch", "remote", "config", "reset", "update-ref"})
+var gitActing = setOf([]string{"push", "send-pack", "commit", "merge", "pull", "am", "rebase", "branch", "remote", "config", "reset", "update-ref", "checkout", "switch"})
 
 // gitValueOptions are options whose value is free text, never an action.
-var gitValueOptions = setOf([]string{"-m", "--message", "-F", "--file", "--author", "--date", "-t", "--template", "-C", "-c", "--reuse-message", "--reedit-message"})
+var gitValueOptions = setOf([]string{"-m", "--message", "-F", "--file", "--author", "--date", "-t", "--template", "-C", "-c", "--reuse-message", "--reedit-message", "-b", "-B", "--orphan"})
 
 // gitGlobalValues are git's global options that take a value.
 var gitGlobalValues = setOf([]string{"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--list-cmds", "--attr-source"})
@@ -241,6 +243,8 @@ func (g *gitCall) readConfig(key string, aliases map[string]string, value string
 type gitWord struct {
 	word
 	option bool
+	// value is an option's value, never an operand.
+	value bool
 }
 
 // gitWords splits a git command's words into options and operands. A word
@@ -270,7 +274,7 @@ func (g *gitCall) gitWords(command string, args []word) []gitWord {
 		words = append(words, gitWord{word: arg, option: isOption})
 		if isOption && gitValueOptions[arg.text] && index+1 < len(args) {
 			index++
-			words = append(words, gitWord{word: args[index]})
+			words = append(words, gitWord{word: args[index], value: true})
 		}
 	}
 	return words
@@ -329,6 +333,7 @@ func (g *gitCall) readCommand(command string, args []word) {
 			g.pushDestinations = readPushDestinations(args)
 		}
 	case "commit":
+		g.act(gitCommit)
 		for _, w := range words {
 			if w.option && shortOption(w.text, 'n', "mFCctS") {
 				g.act(gitSkipHooks)
@@ -337,9 +342,26 @@ func (g *gitCall) readCommand(command string, args []word) {
 				g.act(gitRewriteHistory)
 			}
 		}
+	case "merge", "pull", "cherry-pick", "revert", "am", "commit-tree":
+		// Every command that creates a commit is the commit action, whatever
+		// its options: the guard checks what a command does, not its spelling.
+		g.act(gitCommit)
 	case "rebase", "filter-branch", "filter-repo":
 		g.act(gitRewriteHistory)
+	case "clean", "restore", "stash":
+		g.act(gitDiscardWork)
+	case "checkout":
+		if discardsWork(args, words) {
+			g.act(gitDiscardWork)
+		}
+	case "switch":
+		for _, w := range words {
+			if w.option && (shortOption(w.text, 'f', "cC") || longOption(w.text, "force") || longOption(w.text, "discard-changes")) {
+				g.act(gitDiscardWork)
+			}
+		}
 	case "reset":
+		g.act(gitDiscardWork)
 		for _, w := range words {
 			if w.option && longOption(w.text, "hard") {
 				g.act(gitRewriteHistory)
@@ -388,10 +410,41 @@ func (g *gitCall) readPush(words []gitWord) {
 	}
 }
 
+// discardsWork is whether a checkout writes paths over the working tree:
+// with --, with two operands (a commit and its paths), with . or with an
+// option that overwrites local changes, rather than switching branches.
+func discardsWork(args []word, words []gitWord) bool {
+	for _, arg := range args {
+		if arg.literal && arg.text == "--" {
+			return true
+		}
+	}
+	literalOperands := 0
+	for _, w := range gitOperands(words) {
+		if !w.literal {
+			continue
+		}
+		literalOperands++
+		if w.text == "." {
+			return true
+		}
+	}
+	if literalOperands >= 2 {
+		return true
+	}
+	for _, w := range words {
+		if w.option && (shortOption(w.text, 'f', "bB") || longOption(w.text, "force") ||
+			shortOption(w.text, 'p', "bB") || longOption(w.text, "patch") || longOption(w.text, "pathspec-from-file")) {
+			return true
+		}
+	}
+	return false
+}
+
 func gitOperands(words []gitWord) []gitWord {
 	var operands []gitWord
 	for _, w := range words {
-		if !w.option {
+		if !w.option && !w.value {
 			operands = append(operands, w)
 		}
 	}

@@ -71,7 +71,7 @@ var (
 	pushDestination = object(map[string]schema{"remote": nonempty, "branch": nonempty}, "remote", "branch")
 	push            = object(map[string]schema{"allow": array(pushDestination), "deny": array(pushDestination)})
 	git             = object(map[string]schema{
-		"deny": array(oneOf("push", "force-push", "skip-hooks", "rewrite-history", "delete-branch", "change-remote", "change-config")),
+		"deny": array(oneOf("push", "force-push", "skip-hooks", "rewrite-history", "delete-branch", "change-remote", "change-config", "commit", "discard-work")),
 		"push": push,
 	})
 	writePath = text(func(value string) bool {

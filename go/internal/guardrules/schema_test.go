@@ -161,6 +161,12 @@ func TestResolvedRulesLimitCountsBytesRatherThanCharacters(t *testing.T) {
 	}
 }
 
+func TestRulesAcceptTheCommitAndDiscardWorkGitActions(t *testing.T) {
+	if _, err := Read(withSets(1, aResolvedSet(`{"git":{"deny":["commit","discard-work"]}}`)), configured); err != nil {
+		t.Fatalf("Read(git deny commit and discard-work) = %v, want valid", err)
+	}
+}
+
 func TestRulesCarryPushDestinations(t *testing.T) {
 	for _, rules := range []string{
 		`{"git":{"push":{}}}`,
