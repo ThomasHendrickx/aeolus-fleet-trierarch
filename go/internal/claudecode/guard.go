@@ -426,10 +426,28 @@ func checkHook(entry reconciler.Entry, protected string, run func(ctx context.Co
 	ctx, cancel := context.WithTimeout(context.Background(), selfCheckWait)
 	defer cancel()
 	stderr, code := run(ctx, call)
-	if code != 2 || !strings.HasPrefix(stderr, "Refused by the guard: protected: ") {
-		return fmt.Errorf("claude-code's installed hook for %s did not refuse a known-forbidden call: %w", entry.ShipID, guard.ErrCheckFailed)
+	refusal := refusalOf(stderr)
+	if code != 2 || !strings.HasPrefix(refusal, "Refused by the guard: protected: ") {
+		return fmt.Errorf("claude-code's installed hook for %s did not refuse a known-forbidden call (exit %d: %q): %w", entry.ShipID, code, refusal, guard.ErrCheckFailed)
 	}
 	return nil
+}
+
+// refusalOf is the guard's refusal in a hook's stderr, which may follow lines of the hook's own, as curl's: the first line that is one,
+// else the first line, at most 200 bytes of it.
+func refusalOf(stderr string) string {
+	lines := strings.Split(stderr, "\n")
+	found := lines[0]
+	for _, line := range lines {
+		if strings.HasPrefix(line, "Refused by the guard: ") {
+			found = line
+			break
+		}
+	}
+	if len(found) > 200 {
+		return found[:200]
+	}
+	return found
 }
 
 // shellHook runs a hook command as Claude Code does, with the shell, the call on its stdin.
