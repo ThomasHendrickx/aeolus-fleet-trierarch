@@ -179,7 +179,7 @@ var notGuardedInAContainer = &guard.DisabledError{Reason: "Claude Code in a cont
 // containerIsGuarded is whether the entry's session in a container starts guarded: when the rules kept for its request's own settings
 // version carry a set (design 4.5). A request without one starts as before, without the guard. Rules it cannot read, or none kept for
 // that version, an older or a newer one too, are an error: it does not start on them. With a set and no guard it is
-// notGuardedInAContainer.
+// notGuardedInAContainer; with no proof kept for the session image, noGuardProof (guard design 7.3, D10).
 func (h Harness) containerIsGuarded(ctx context.Context, entry reconciler.Entry) (bool, error) {
 	kept, err := (guardfile.Store{Guards: h.Guards}).Resolution(ctx, entry.ShipID)
 	switch {
@@ -193,12 +193,15 @@ func (h Harness) containerIsGuarded(ctx context.Context, entry reconciler.Entry)
 		return false, nil
 	case h.guardSockets == "":
 		return false, notGuardedInAContainer
+	case h.GuardVersion == nil || h.GuardVersion(ctx) == "":
+		return false, noGuardProof
 	}
 	return true, nil
 }
 
-// noGuardProof is why a session on the host whose rules carry a set does not start: detection did not prove the guard of the installed
-// Claude Code version with this trierarch (guard design 7.3, D10). Its self-check does not stand in for the proof.
+// noGuardProof is why a session whose rules carry a set does not start: detection did not prove the guard of the installed Claude Code
+// version with this trierarch, or in containers with its session image (guard design 7.3, D10). Its self-check does not stand in for
+// the proof.
 var noGuardProof = &guard.DisabledError{Reason: "Claude Code version has no proof"}
 
 // hostIsProven is nil when the entry's session on the host may start: its kept rules carry no set, or the installed Claude Code version

@@ -24,6 +24,7 @@ func TestInContainersClaudeCodeStartsARequestWithARuleSetGuardedThroughItsShipsS
 		t.Fatal(err)
 	}
 	running := &startedSessions{}
+	withClaudeGuardProof(t, at, containerProof)
 	wired, _, err := harnessesOf(configuration, at, map[string]string{"AEOLUS_PLUGIN_ROOT": pluginRoot}, t.TempDir(), "/usr/local/bin/aeolus-trierarch", hookingSessions{running}, modelproxy.Runtime{Folder: at.Proxy}, &offers{configured: configuration})
 	if err != nil {
 		t.Fatal(err)

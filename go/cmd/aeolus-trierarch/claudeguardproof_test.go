@@ -55,15 +55,8 @@ func TestInContainersClaudeCodeIsReportedGuardedOnlyOnAProofKeptForTheSessionIma
 	} {
 		t.Run(example.name, func(t *testing.T) {
 			folder := t.TempDir()
-			stub := filepath.Join(folder, "claude")
-			if err := os.WriteFile(stub, []byte("#!/bin/sh\necho '2.1.293 (Claude Code)'\n"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("PATH", folder+string(os.PathListSeparator)+os.Getenv("PATH"))
 			at := paths.Of(folder, "")
-			if err := (detection.File{Path: at.Detected}).Save(detection.Detected{"claude-code": {Version: "2.1.293", GuardProof: example.proof, DetectedAt: detection.Timestamp(time.Now()), Options: map[string]config.Option{}}}); err != nil {
-				t.Fatal(err)
-			}
+			withClaudeGuardProof(t, at, example.proof)
 			configuration := config.Configuration{
 				Runtime:   &config.Runtime{Kind: "container", Binary: "podman", Memory: "2g", Cpus: 2},
 				Harnesses: map[string]config.Harness{"claude-code": {Options: map[string]config.Option{}}},
@@ -83,3 +76,20 @@ func TestInContainersClaudeCodeIsReportedGuardedOnlyOnAProofKeptForTheSessionIma
 		})
 	}
 }
+
+// withClaudeGuardProof is detection's proof of the installed Claude Code, kept for what it names, the installed Claude Code a program
+// on PATH that says its version.
+func withClaudeGuardProof(t *testing.T, at paths.Paths, proof string) {
+	t.Helper()
+	folder := t.TempDir()
+	if err := os.WriteFile(filepath.Join(folder, "claude"), []byte("#!/bin/sh\necho '2.1.293 (Claude Code)'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", folder+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := (detection.File{Path: at.Detected}).Save(detection.Detected{"claude-code": {Version: "2.1.293", GuardProof: proof, DetectedAt: detection.Timestamp(time.Now()), Options: map[string]config.Option{}}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// containerProof is what a Claude Code guard proof in containers is kept for.
+var containerProof = claudeGuardProofFor(&config.Runtime{Kind: "container"})
