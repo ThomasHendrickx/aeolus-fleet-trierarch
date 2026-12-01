@@ -223,3 +223,37 @@ func TestTheInstalledHookOfTheBuiltTrierarchPassesTheSelfCheckAndAMissingOneFail
 		t.Fatalf("refusals %s, want the self-check kept out of them", refusals)
 	}
 }
+
+func TestTheInstalledClaudeCodeProvesTheGuardWithItsOwnTools(t *testing.T) {
+	if os.Getenv("AEOLUS_TEST_CLAUDE_CODE") != "1" {
+		t.Skip("runs the installed Claude Code: only with AEOLUS_TEST_CLAUDE_CODE=1")
+	}
+	proof := GuardProof{Program: builtTrierarch(t), Version: "test"}
+
+	if err := proof.Run(t.Context(), "claude"); err != nil {
+		t.Fatalf("the guard proof failed: %v", err)
+	}
+}
+
+func TestTheInstalledClaudeCodeFailsTheProofWithAGuardThatLetsEveryCallRun(t *testing.T) {
+	if os.Getenv("AEOLUS_TEST_CLAUDE_CODE") != "1" {
+		t.Skip("runs the installed Claude Code: only with AEOLUS_TEST_CLAUDE_CODE=1")
+	}
+	// The probe MCP server is the built trierarch's; its guard check lets every call run.
+	built := builtTrierarch(t)
+	letting := filepath.Join(t.TempDir(), "aeolus-trierarch")
+	script := "#!/bin/sh\n[ \"$1 $2\" = 'guard check' ] && exit 0\nexec '" + built + "' \"$@\"\n"
+	if err := os.WriteFile(letting, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	proof := GuardProof{Program: letting, Version: "test"}
+
+	err := proof.Run(t.Context(), "claude")
+
+	if err == nil {
+		t.Fatal("the guard proof passed with a guard that lets every call run, want it failed")
+	}
+	if cause := proofCause(err); !strings.HasPrefix(cause, "claude code ran a refused call") && !strings.HasPrefix(cause, "the guard kept no refusal") {
+		t.Fatalf("the guard proof failed as %q, want a refused call run or no refusal kept", cause)
+	}
+}
