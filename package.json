@@ -21,7 +21,7 @@
   },
   "devDependencies": {
     "@aeolus-fleet/common": "^0.50.0",
-    "@aeolus-fleet/core": "^0.48.0",
+    "@aeolus-fleet/core": "^0.50.0",
     "@eslint/js": "^10.0.1",
     "@testcontainers/postgresql": "^12.2.0",
     "@types/node": "^26.6.6",
