@@ -14,7 +14,7 @@ func (c Checker) judge(ctx context.Context, read call, sets []Set) *verdict {
 	}
 	var shell *analysis
 	if read.kind == kindShell {
-		analyzed, err := analyzeShell(read.command, read.cwd, c.Home)
+		analyzed, err := analyzeShell(read.command, read.cwd, c.Home, c.Tmp)
 		if err != nil {
 			return failed("shell input unparsable")
 		}

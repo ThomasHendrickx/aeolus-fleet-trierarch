@@ -15,6 +15,14 @@ func TestAWriteInsideTheShipsFolderRuns(t *testing.T) {
 	allowed(t, checker, aShellCall("echo x > a.txt 2>/dev/null && ls >&2 && touch b.txt"))
 }
 
+func TestAWriteInTheScratchFolderRunsWhileTmpStaysRefused(t *testing.T) {
+	checker, _ := aChecker()
+
+	allowed(t, checker, aWrite(shipFolder+"/.scratch/note"))
+	allowed(t, checker, aShellCall("echo x > "+shipFolder+"/.scratch/note"))
+	refusedAs(t, checker, aWrite("/tmp/note"), "Refused by the guard: outside the boundary: /tmp/note.")
+}
+
 func TestAWriteOutsideTheBoundaryIsRefusedWithoutRuleSetsToo(t *testing.T) {
 	checker, _ := aChecker()
 
@@ -160,4 +168,20 @@ func TestASymlinkLoopFailsClosed(t *testing.T) {
 	checker.Links = memoryLinks{repository + "/a": repository + "/b", repository + "/b": repository + "/a"}
 
 	refusedAs(t, checker, aWrite(repository+"/a/x"), "Refused by the guard: guard failed: symbolic link loop.")
+}
+
+func TestABashWriteThroughTheSessionsTmpdirRunsUnderARuleSetWhileACheckoutWriteIsRefused(t *testing.T) {
+	checker, _ := aChecker(aSet("no-ci", "abcdef1", `{"writePaths":{"deny":[".github/**"]}}`))
+	checker.Tmp = shipFolder + "/.scratch"
+
+	allowed(t, checker, aShellCall(`echo x > "$TMPDIR/note"`))
+	allowed(t, checker, aShellCall(`mkdir -p ${TMPDIR}/a && touch $TMPDIR/a/b`))
+	refusedAs(t, checker, aShellCall(`echo x > .github/ci.yml`), "Refused by the guard: writePaths.deny .github/**, in no-ci @ abcdef1.")
+	refusedAs(t, checker, aShellCall(`TMPDIR=/tmp; echo x > $TMPDIR/note`), "Refused by the guard: outside the boundary: /tmp/note.")
+}
+
+func TestABashWriteThroughTmpdirIsUnresolvableWhenTheSessionSetsNone(t *testing.T) {
+	checker, _ := aChecker(aSet("empty", "abcdef1", `{}`))
+
+	refusedAs(t, checker, aShellCall(`echo x > "$TMPDIR/note"`), `Refused by the guard: unresolvable: write target "$TMPDIR/note".`)
 }

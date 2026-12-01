@@ -154,6 +154,27 @@ func TestAShipsMainRepositoryIsAWorktreeOfItsConfiguredRepositoryAndGoesWithItsS
 	}
 }
 
+func TestAShipsScratchFolderIsGoneOnceItsShipIsReleased(t *testing.T) {
+	root := t.TempDir()
+	places := Places{Root: root, Repositories: map[string]string{}, Folders: map[string]string{}}
+	shipFolder := places.ShipFolderOf("shp_scout")
+	scratch := filepath.Join(shipFolder, ".scratch")
+	if err := os.MkdirAll(scratch, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scratch, "note"), []byte("mine\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := places.Remove(reconciler.Entry{ShipFolder: shipFolder}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(scratch); err == nil {
+		t.Fatalf("the scratch folder stayed")
+	}
+}
+
 func TestAConfiguredFolderIsUsedAsItIsAndNeverRemoved(t *testing.T) {
 	folder := t.TempDir()
 	places := Places{Root: t.TempDir(), Repositories: map[string]string{}, Folders: map[string]string{"notes": folder}}

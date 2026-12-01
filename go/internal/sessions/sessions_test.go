@@ -506,3 +506,22 @@ func TestAnExitedHoldWithoutARecordSaysItsCauseIsUnknown(t *testing.T) {
 		t.Fatalf("sessions = %+v, want an explicit unknown cause", got)
 	}
 }
+
+// writesInTemp writes a file through TMPDIR, as a session's tools do, then reports the variable.
+const writesInTemp = `echo $$ > harness.pid; echo "$TMPDIR" > harness.tmpdir; echo kept > "$TMPDIR/note"; while read -r line; do echo "{\"type\":\"result\",\"got\":$line}"; done`
+
+func TestASessionWritesInItsShipsScratchFolderThroughTmpdir(t *testing.T) {
+	runtime := aRuntime(t)
+	folder := t.TempDir()
+	shipFolder := t.TempDir()
+
+	if err := runtime.Start(Start{ShipID: scout, Folder: folder, ShipFolder: shipFolder, Harness: "claude-code", Command: []string{"sh", "-c", writesInTemp}, Env: map[string]string{"TMPDIR": "/tmp"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	scratch := filepath.Join(shipFolder, ".scratch")
+	eventually(t, "the harness's note in the scratch folder", func() bool { return read(filepath.Join(scratch, "note")) != "" })
+	if got := read(filepath.Join(folder, "harness.tmpdir")); got != scratch {
+		t.Fatalf("TMPDIR is %q, want %q", got, scratch)
+	}
+}
