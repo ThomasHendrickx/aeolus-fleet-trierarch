@@ -173,3 +173,19 @@ func TestNoProblemNamesAShipOrAPerson(t *testing.T) {
 		}
 	}
 }
+
+func TestAnAnswerToTheOpenRequestMessageWithAnotherQuestionIDIsReportedNotCountedForTheQuestion(t *testing.T) {
+	f := newFixture()
+	f.check(t, aBashCall("rm -rf build"))
+	f.run(t)
+	question := f.asker.lastAsked(t)
+	f.asker.answer(question, anOwnerID, `{"questionId":"00000000-0000-4000-8000-000000000099","option":1}`)
+	f.run(t)
+	want := `[{"kind":"answer-not-counted","at":"2026-12-01T09:00:00.000Z","firstAt":"2026-12-01T09:00:00.000Z","count":1,"action":"Run ` + "`rm -rf build`" + `","trigger":{"kind":"harness-permission"},"cause":"question","messageId":"msg_01m8s4rna3g26z83n019rpja00"}]`
+	if got := f.problems(t); got != want {
+		t.Fatalf("problems = %s, want %s", got, want)
+	}
+	if !f.isStillOpen(t) {
+		t.Fatalf("state = %+v, want the request open and the answer left for ordinary hand-over", f.state(t))
+	}
+}
