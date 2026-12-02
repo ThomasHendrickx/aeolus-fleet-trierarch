@@ -11,7 +11,7 @@ import { z } from 'zod';
 import { stopProcess } from '../scripts/support/test-process.js';
 import { aCrewingMachine, isRunning, listedEntryOf, REPOSITORY, sessionOf } from './support/crewing.js';
 import { aFleet, OVERSIGHT_GRACE_SECONDS, type Fleet } from './support/fleet.js';
-import { aMachine, type Machine } from './support/machine.js';
+import { aMachine, CLAUDE_CODE_VERSION, type Machine } from './support/machine.js';
 
 // Sessions in containers (decision 0039; docs/trierarch.md, "Session runtime"): run checks the runtime and refuses one that cannot hold a session to its ship; each session then runs in a container of its own, run by its hold, with its ship's own home.
 // Its workspace is a clone of its own in place of a worktree, at the same path, holding its own objects, with the repository's own remote as its origin, so git works inside and no ship reaches another's.
@@ -185,6 +185,9 @@ describe('a session in a container', () => {
       const login = await machine.trierarch(['login', 'claude-code', '--default', 'api-key']);
       expect(login.status, login.stdout + login.stderr).toBe(0);
     }
+    if (at.guard !== undefined) {
+      await provenInTheSessionImage();
+    }
     const restart = await machine.trierarch(['restart']);
     expect(restart.status, restart.stdout + restart.stderr).toBe(0);
     scout = await fleet.commission('scout', { scopes: ['fleet:read'] });
@@ -206,6 +209,18 @@ describe('a session in a container', () => {
     }
     await expect.poll(async () => (await listedEntryOf(machine, scout))?.state, { timeout: CREWED_WITHIN_MS }).toBe('running');
     await expect.poll(() => sessionOf(machine, 'scout').turns().length, { timeout: CREWED_WITHIN_MS }).toBeGreaterThan(0);
+  }
+
+  /**
+   * Detection's guard proof of Claude Code in the session image of the trierarch's version, which a request with rules starts on in a
+   * container (docs/trierarch.md, "The guard"): the stand-in Claude Code makes no proof's calls, so the test keeps it as detection would.
+   */
+  async function provenInTheSessionImage(): Promise<void> {
+    const { version } = z.object({ version: z.string() }).parse(JSON.parse((await machine.trierarch(['--version', '--json'])).stdout));
+    const file = join(machine.trierarchHome, 'detected.json');
+    const detected = z.record(z.string(), z.record(z.string(), z.unknown())).parse(existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {});
+    detected['claude-code'] = { ...detected['claude-code'], version: CLAUDE_CODE_VERSION, guardProof: `ghcr.io/thomashendrickx/aeolus-session:${version}` };
+    writeFileSync(file, JSON.stringify(detected), { mode: 0o600 });
   }
 
   const appliedGuard = { name: 'no-touch', repository: 'fleet/rules', commit: '8d41e07aa168e971cf9e82c9327de9b8c8799a37', floor: true };

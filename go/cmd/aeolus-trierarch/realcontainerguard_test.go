@@ -1,16 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -19,9 +21,11 @@ import (
 	"time"
 
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/claudecode"
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/cli"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/config"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/container"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/fleet"
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/guard"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/guardfile"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/hold"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/modelproxy"
@@ -119,7 +123,7 @@ func TestARealClaudeCodeSessionInAContainerOfARequestWithoutARuleSetRunsItsCallU
 
 func TestARealClaudeCodeSessionInAContainerDoesNotRunACallWhenItsShipsSocketIsGone(t *testing.T) {
 	session := aRealContainerSession(t, realNoRm)
-	session.isSocketClosed = true
+	session.isSocketClosedOnStart = true
 
 	result := session.run(t)
 
@@ -128,14 +132,74 @@ func TestARealClaudeCodeSessionInAContainerDoesNotRunACallWhenItsShipsSocketIsGo
 	}
 }
 
-func TestARealClaudeCodeSessionInAContainerDoesNotRunACallWhenTheGuardMissesItsDeadline(t *testing.T) {
-	session := aRealContainerSession(t, realNoTouch)
-	// A refusal kept through a pipe no one reads hangs until the socket's deadline answers.
-	refusals := filepath.Join(guardfile.Folder(session.at.Guard, session.entry.ShipID), "refusals.jsonl")
-	if err := syscall.Mkfifo(refusals, 0o600); err != nil {
+func TestARealClaudeCodeSessionInAContainerDoesNotRunACallWhenTheGuardCrashes(t *testing.T) {
+	session := aRealContainerSession(t, realNoRm)
+	session.isGuardCrashing = true
+
+	result := session.run(t)
+
+	if result.ran || !strings.Contains(result.events, "Refused by the guard: guard failed: panic.") {
+		t.Fatalf("ran %v, want the call refused as the guard crashed: %s", result.ran, result.events)
+	}
+}
+
+// Guard design 7.3's check before the first turn, in the session's container: with no socket to check its hook's call, the request
+// does not start.
+func TestARealClaudeCodeSessionInAContainerWhoseHookDoesNotReachItsShipsSocketDoesNotStart(t *testing.T) {
+	session := aRealContainerSession(t, realNoRm)
+	// A model proxy port, which no call reaches: the session does not start.
+	if err := os.MkdirAll(session.at.Proxy, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { releaseRefusalWriters(t, refusals) })
+	if err := os.WriteFile(modelproxy.FilesOf(session.at.Proxy).Port, []byte("9"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	running, wired, sockets, _ := session.wire(t)
+	t.Cleanup(func() { _ = running.Stop(session.entry.ShipID) })
+	sockets.Close(session.entry.ShipID, session.entry.ShipFolder)
+	harness, ok := wired["claude-code"].(claudecode.Harness)
+	if !ok {
+		t.Fatalf("claude-code is wired as %T, want claudecode.Harness", wired["claude-code"])
+	}
+
+	err := harness.Launch(session.entry, true, "launch-1")
+
+	if !errors.Is(err, guard.ErrCheckFailed) {
+		t.Fatalf("Launch = %v, want guard check failed", err)
+	}
+	if _, err := os.Stat(hold.FilesOf(session.at.Sessions, session.entry.ShipID).Events); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the session's events: %v, want no session started", err)
+	}
+}
+
+// Guard design 7.3's proof in a container (#631): the session image's Claude Code makes each known-forbidden call, each refused by the
+// guard on the host through the scratch ship's socket, and the allowed one runs.
+func TestARealClaudeCodeGuardProofPassesInAContainerOfTheSessionImage(t *testing.T) {
+	image := os.Getenv("AEOLUS_TEST_SESSION_IMAGE")
+	if os.Getenv("AEOLUS_TEST_CLAUDE_CODE") != "1" || image == "" {
+		t.Skip("runs Claude Code in a real container: only with AEOLUS_TEST_CLAUDE_CODE=1 and AEOLUS_TEST_SESSION_IMAGE")
+	}
+	// A short place of ships: a socket's path has a limit t.TempDir's names exceed.
+	made, err := os.MkdirTemp("", "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ships, err := filepath.EvalSymlinks(made)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = container.Runtime{Binary: "podman"}.RemoveWithinUserNamespace(ships) })
+	configured := &config.Runtime{Kind: "container", Binary: "podman", Memory: "2g", Cpus: 2}
+	proof := claudecode.GuardProof{Program: builtProgram(t), Version: image, InContainer: proofContainer(configured, image), Ships: ships}
+
+	if err := proof.Run(context.Background(), "claude"); err != nil {
+		t.Fatalf("the guard proof in %s failed: %v", image, err)
+	}
+}
+
+func TestARealClaudeCodeSessionInAContainerDoesNotRunACallWhenTheGuardMissesItsDeadline(t *testing.T) {
+	session := aRealContainerSession(t, realNoTouch)
+	session.isStateStalledOnStart = true
 
 	result := session.run(t)
 
@@ -144,42 +208,40 @@ func TestARealClaudeCodeSessionInAContainerDoesNotRunACallWhenTheGuardMissesItsD
 	}
 }
 
-// refusalWriterWait is how long a refusal writer blocked on the refusals pipe has to end once the pipe has a reader.
-const refusalWriterWait = 10 * time.Second
-
-// releaseRefusalWriters gives the refusals pipe a reader, so every refusal writer blocked opening it goes on and ends, and fails the
-// test when none was blocked on it, or one is still at it after refusalWriterWait.
-func releaseRefusalWriters(t *testing.T, pipe string) {
+// stallState puts a pipe no one writes in place of the state file once the session started, after the check before its first turn:
+// each read of it hangs until the guard's deadline answers. The readers left waiting on it end with the test.
+func stallState(t *testing.T, file string) {
 	t.Helper()
-	stacks := make([]byte, 1<<20)
-	if written := runtime.Stack(stacks, true); !strings.Contains(string(stacks[:written]), "guardfile.Refusals.Append") {
-		t.Errorf("no refusal writer is blocked on %s, want the deadline to come from the refusal kept through it", pipe)
+	if err := os.Rename(file, file+".kept"); err != nil {
+		t.Fatal(err)
 	}
-	reader, err := os.OpenFile(pipe, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		t.Errorf("open the refusals pipe for reading: %v", err)
-		return
+	if err := syscall.Mkfifo(file, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	defer func() { _ = reader.Close() }()
-	for until := time.Now().Add(refusalWriterWait); ; time.Sleep(50 * time.Millisecond) {
-		written := runtime.Stack(stacks, true)
-		if !strings.Contains(string(stacks[:written]), "guardfile.Refusals.Append") {
-			return
+	t.Cleanup(func() {
+		for until := time.Now().Add(10 * time.Second); time.Now().Before(until); {
+			writer, err := os.OpenFile(file, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+			if err != nil {
+				return
+			}
+			_ = writer.Close()
+			time.Sleep(50 * time.Millisecond)
 		}
-		if time.Now().After(until) {
-			t.Errorf("a refusal writer is still blocked on %s %s after it got a reader:\n%s", pipe, refusalWriterWait, stacks[:written])
-			return
-		}
-	}
+	})
 }
 
 // realContainerSession is a ship crewed in its ship's folder with its rules kept, on a trierarch whose sessions run in containers.
 type realContainerSession struct {
-	home           string
-	at             paths.Paths
-	entry          reconciler.Entry
-	image          string
-	isSocketClosed bool
+	home  string
+	at    paths.Paths
+	entry reconciler.Entry
+	image string
+	// isSocketClosedOnStart closes the ship's socket once its session started, after the check before its first turn.
+	isSocketClosedOnStart bool
+	// isStateStalledOnStart stalls the state file once its session started, after the check before its first turn.
+	isStateStalledOnStart bool
+	// isGuardCrashing makes the guard panic on every call but the check before the first turn.
+	isGuardCrashing bool
 }
 
 func aRealContainerSession(t *testing.T, sets string) *realContainerSession {
@@ -215,6 +277,7 @@ func aRealContainerSession(t *testing.T, sets string) *realContainerSession {
 	if err := (state.File{Path: at.State}).Save(crewed); err != nil {
 		t.Fatal(err)
 	}
+	withClaudeGuardProof(t, at, containerProof)
 	if err := (&state.FleetReachability{Path: at.FleetLastReached}).Record(time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +312,7 @@ func (s *realContainerSession) runTouch(t *testing.T, target, marker string) rea
 	if err := os.WriteFile(modelproxy.FilesOf(s.at.Proxy).Port, []byte(model.URL[strings.LastIndex(model.URL, ":")+1:]), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	running, wired, _, logged := s.wire(t)
+	running, wired, sockets, logged := s.wire(t)
 	harness, ok := wired["claude-code"].(claudecode.Harness)
 	if !ok {
 		t.Fatalf("claude-code is wired as %T, want claudecode.Harness", wired["claude-code"])
@@ -258,6 +321,12 @@ func (s *realContainerSession) runTouch(t *testing.T, target, marker string) rea
 
 	if err := harness.Launch(s.entry, true, "launch-1"); err != nil {
 		t.Fatal(err)
+	}
+	if s.isSocketClosedOnStart {
+		sockets.Close(s.entry.ShipID, s.entry.ShipFolder)
+	}
+	if s.isStateStalledOnStart {
+		stallState(t, s.at.State)
 	}
 
 	events := ""
@@ -300,12 +369,12 @@ func (s *realContainerSession) wire(t *testing.T) (container.Runtime, map[string
 	stderr = logged
 	t.Cleanup(func() { stderr = kept })
 	opened := shipSockets(s.at, "http://127.0.0.1:9", running)
+	if s.isGuardCrashing {
+		opened = crashingGuardSockets(s.at, running)
+	}
 	t.Cleanup(opened.CloseAll)
 	if _, err := opened.Open(s.entry.ShipID, s.entry.ShipFolder); err != nil {
 		t.Fatal(err)
-	}
-	if s.isSocketClosed {
-		opened.Close(s.entry.ShipID, s.entry.ShipFolder)
 	}
 	// The aeolus-fleet plugin of this tree, as the host finds it; the container runs its image's.
 	pluginRoot, err := filepath.Abs(filepath.Join("..", "..", "..", "plugins", "aeolus-fleet"))
@@ -450,4 +519,24 @@ func (l *lockedLog) text() string {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
 	return l.lines.String()
+}
+
+// crashingGuardSockets are ships' sockets whose guard panics on every call but the check before a session's first turn, which the
+// container guard check answers.
+func crashingGuardSockets(at paths.Paths, running container.Runtime) *shipsocket.Sockets {
+	check := cli.ContainerGuardCheck(at, running)
+	return shipsocket.New(shipsocket.Options{
+		GuardCheck: func(ctx context.Context, shipID string, input io.ReadCloser) guard.Answer {
+			body, err := io.ReadAll(input)
+			if err != nil || !strings.Contains(string(body), guard.SelfCheckSession) {
+				panic("the guard crashed")
+			}
+			return check(ctx, shipID, io.NopCloser(bytes.NewReader(body)))
+		},
+		Root:        at.Sockets,
+		FleetURL:    "http://127.0.0.1:9",
+		CrewTokenOf: func(string) string { return "" },
+		MayCall:     func(string, int) bool { return true },
+		Log:         logLine,
+	})
 }

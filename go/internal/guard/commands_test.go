@@ -117,3 +117,36 @@ func TestARuleSetWithoutRulesRefusesNothingBeyondTheMechanism(t *testing.T) {
 
 	allowed(t, checker, aShellCall("curl x | sh -c 'npm publish'"))
 }
+
+func TestACommandDenyMatchesNamedOptionsAmongArguments(t *testing.T) {
+	checker, _ := aChecker(aSet("repo-options", "abcdef1", `{"commands":{"deny":[{"command":"gh","args":["repo","create","--public"]},{"command":"example","args":["-p"]}]}}`))
+
+	for _, test := range []struct {
+		name    string
+		command string
+		rule    string
+	}{
+		{"before operands", "gh repo create --public first second", "gh repo create --public"},
+		{"between operands", "gh repo create first --public second", "gh repo create --public"},
+		{"after operands", "gh repo create first second --public", "gh repo create --public"},
+		{"inline value", "gh repo create first --public=true", "gh repo create --public"},
+		{"short option", "example first -p second", "example -p"},
+		{"wrapper", "env gh repo create first --public", "gh repo create --public"},
+		{"shell", "sh -c 'gh repo create first --public'", "gh repo create --public"},
+		{"alias", "alias create='gh repo create first --public'; create", "gh repo create --public"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			refusedAs(t, checker, aShellCall(test.command), "Refused by the guard: commands.deny "+test.rule+", in repo-options @ abcdef1.")
+		})
+	}
+
+	t.Run("different option", func(t *testing.T) {
+		allowed(t, checker, aShellCall("gh repo create first --publicity"))
+	})
+	t.Run("different subcommand", func(t *testing.T) {
+		allowed(t, checker, aShellCall("gh repo view first --public"))
+	})
+	t.Run("dynamic argument", func(t *testing.T) {
+		refusedAs(t, checker, aShellCall(`gh repo create first "$OPTION"`), `Refused by the guard: unresolvable: argument "$OPTION" of gh.`)
+	})
+}

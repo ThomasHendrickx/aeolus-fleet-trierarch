@@ -32,7 +32,8 @@ type CommandRules struct {
 	Allow []CommandRule `json:"allow"`
 }
 
-// CommandRule is a command name and, optionally, its first arguments, literal.
+// CommandRule names a command and optional literal arguments. In a deny rule,
+// a final bare option can match anywhere after the preceding arguments.
 type CommandRule struct {
 	Command string   `json:"command"`
 	Args    []string `json:"args"`

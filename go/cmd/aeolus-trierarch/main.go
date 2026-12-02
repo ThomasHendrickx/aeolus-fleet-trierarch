@@ -29,6 +29,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/activity"
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/approval"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/attestation"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/claudecode"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/cli"
@@ -47,6 +49,7 @@ import (
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/keys"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/logfile"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/machineload"
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/mask"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/mcpconfiguration"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/mcpproxy"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/modelproxy"
@@ -217,7 +220,8 @@ func main() {
 		Stderr:     os.Stderr,
 		Detect: func(at paths.Paths, harnesses []string, by detection.By) (detection.Detected, error) {
 			warn := func(line string) { fmt.Fprintln(os.Stderr, line) }
-			return detectionOf(at, environment(), home, program, warn).Detect(context.Background(), harnesses, by)
+			configured, _ := config.Load(at.Config)
+			return detectionOf(at, environment(), home, program, warn, configured).Detect(context.Background(), harnesses, by)
 		},
 	}
 	output, code := cli.Main(os.Args[1:], machine)
@@ -642,7 +646,7 @@ func newPass(at paths.Paths, kept crew.File, configuration config.Configuration,
 	}
 	pastaNotice := &pastaOwnerNotice{Fleet: client, ShipID: kept.ShipID, Key: "trierarch:pasta-apparmor:" + newLaunchID()}
 	// Detected again only for a harness whose version changed since (#365); the operator's own options win.
-	detect := detectionOf(at, env, home, program, logLine)
+	detect := detectionOf(at, env, home, program, logLine, configuration)
 	detected, err := detect.Detect(context.Background(), slices.Sorted(maps.Keys(configuration.Harnesses)), detection.ByStart)
 	if err != nil {
 		return nil, err
@@ -726,27 +730,53 @@ func newPass(at paths.Paths, kept crew.File, configuration config.Configuration,
 	opened = shipSockets(at, kept.FleetURL, running)
 	load := &machineload.Reader{Source: machineload.System{WorktreeRoot: root}, Now: time.Now, Log: logLine}
 	saved := state.File{Path: at.State}
-	permissionChannel, err := permissions.Listen(filepath.Join(at.Proxy, permissions.Socket), func(ship, token string) bool { return mcpproxy.AuthorizesPermission(at.Sessions, ship, token) }, permissions.Fleet{URL: kept.FleetURL, Log: logLine, Waits: &permissions.ReportWaits{}, PauseWorkingTime: (sessions.Runtime{Sessions: at.Sessions}).PauseWorkingTime, Questions: &permissions.PluginQuestions{Session: func(ship string) (permissions.QuestionSession, error) {
-		current, err := saved.Load()
-		if err != nil {
-			return permissions.QuestionSession{}, err
-		}
-		entry, ok := current.Entries[ship]
-		if !ok {
-			return permissions.QuestionSession{}, errors.New("permission session is no longer crewed")
-		}
-		harness, ok := harnesses[entry.Harness].(claudecode.Harness)
-		if !ok {
-			return permissions.QuestionSession{}, errors.New("permission session is not Claude Code")
-		}
-		return harness.PermissionSession(entry), nil
-	}}, TokenOf: func(ship string) string {
-		state, err := saved.Load()
-		if err != nil {
-			return ""
-		}
-		return state.Entries[ship].CrewToken
-	}})
+	approvals := &approval.Approvals{
+		Store: approval.Files{Guards: at.Guard},
+		Owners: approval.Whoami{URL: kept.FleetURL, TokenOf: func(ship string) string {
+			state, err := saved.Load()
+			if err != nil {
+				return ""
+			}
+			return state.Entries[ship].CrewToken
+		}},
+		Asker: approval.PluginAsker{Session: func(ship string) (approval.Session, error) {
+			current, err := saved.Load()
+			if err != nil {
+				return approval.Session{}, err
+			}
+			entry, ok := current.Entries[ship]
+			if !ok {
+				return approval.Session{}, errors.New("the ship is no longer crewed")
+			}
+			harness, ok := harnesses[entry.Harness].(interface {
+				ApprovalSession(reconciler.Entry) approval.Session
+			})
+			if !ok {
+				return approval.Session{}, fmt.Errorf("%s asks no approvals", entry.Harness)
+			}
+			return harness.ApprovalSession(entry), nil
+		}},
+		Now:   time.Now,
+		NewID: approval.NewUUID,
+		// Read at each request: what leaves the computer is masked with the credentials held now; a masker that cannot read them shows nothing.
+		Mask: func(text string) string {
+			masker, err := mask.Load(context.Background(), at)
+			if err != nil {
+				logLine(fmt.Sprintf("Approval text not masked, so not shown: %v", err))
+			}
+			return masker.Line(text)
+		},
+		Background: func(read func()) { go read() },
+		Activity: func(ship, kind, tool string, when time.Time) {
+			// The interval the run pass states with the activity it writes.
+			const intervalSeconds = 30
+			if err := client.ReportActivity(intervalSeconds, []fleet.ShipActivity{{ShipID: ship, Activity: activity.Activity{Kind: kind, Tool: tool, At: when}}}); err != nil {
+				logLine(fmt.Sprintf("The %s activity of %s was not reported: %v", kind, ship, err))
+			}
+		},
+		Log: logLine,
+	}
+	permissionChannel, err := permissions.Listen(filepath.Join(at.Proxy, permissions.Socket), func(ship, token string) bool { return mcpproxy.AuthorizesPermission(at.Sessions, ship, token) }, approvals)
 	if err != nil {
 		return nil, fmt.Errorf("open permission channel: %w", err)
 	}
@@ -756,11 +786,16 @@ func newPass(at paths.Paths, kept crew.File, configuration config.Configuration,
 	if err != nil {
 		return nil, err
 	}
+	// Every running crew status states the ship's approvals, as core reads one without them as unknown.
+	client.Approvals = func(shipID string) (approval.Status, bool) {
+		status, err := approvals.Status(shipID)
+		return status, err == nil
+	}
 	guardStore := guardfile.Store{Guards: at.Guard}
 	pass := runpass.Pass{
+		Approvals:         approvals,
 		Paths:             at,
 		Seen:              seen.File{Path: filepath.Join(at.Home, "seen.json")},
-		EndPermissions:    func(ship string) { permissionChannel.End(ship, logLine) },
 		Fleet:             client,
 		Sessions:          running,
 		Harnesses:         harnesses,
@@ -917,7 +952,7 @@ func usageOf(configured config.Configuration, env map[string]string, home string
 }
 
 // detectionOf is detection of this machine's harnesses, kept in detected.json, telling the operator what it kept as before with warn.
-func detectionOf(at paths.Paths, env map[string]string, home, program string, warn func(line string)) detection.Detection {
+func detectionOf(at paths.Paths, env map[string]string, home, program string, warn func(line string), configuration config.Configuration) detection.Detection {
 	// Codex's and Copilot's own files, in CODEX_HOME and COPILOT_HOME when set (#521).
 	codexHome, copilotHome := env["CODEX_HOME"], env["COPILOT_HOME"]
 	if codexHome == "" {
@@ -930,7 +965,7 @@ func detectionOf(at paths.Paths, env map[string]string, home, program string, wa
 		Detectors: map[string]detection.Detector{
 			"claude-code": claudecode.Detector{
 				Run: detection.Run, NeutralFolder: detection.NeutralFolder,
-				GuardProof: claudecode.GuardProof{Program: program, Version: cli.Version}, Warn: warn,
+				GuardProof: claudeGuardProof(at, configuration, program), Warn: warn,
 			},
 			"codex": codex.Detector{
 				Run: detection.Run, ReadConfig: textOf(filepath.Join(codexHome, "config.toml")), NeutralFolder: detection.NeutralFolder,
@@ -941,6 +976,40 @@ func detectionOf(at paths.Paths, env map[string]string, home, program string, wa
 		Store: detection.File{Path: at.Detected},
 		Now:   time.Now,
 		Warn:  warn,
+	}
+}
+
+// claudeGuardProofFor is what a Claude Code guard proof is kept for: the trierarch's version on the host, and in containers the session
+// image of that version, whose Claude Code its sessions run (#631).
+func claudeGuardProofFor(configured *config.Runtime) string {
+	if isInContainers(configured) {
+		return sessionImage + ":" + cli.Version
+	}
+	return cli.Version
+}
+
+// claudeGuardProof is the Claude Code guard proof detection runs (guard design 7.3): with the installed Claude Code on the host, in a
+// container of the session image in containers, its ship's folder in the place of ships (#631).
+func claudeGuardProof(at paths.Paths, configuration config.Configuration, program string) claudecode.GuardProof {
+	proof := claudecode.GuardProof{Program: program, Version: claudeGuardProofFor(configuration.Runtime)}
+	if isInContainers(configuration.Runtime) {
+		proof.Ships = shipsPlaceOf(at, configuration)
+		proof.InContainer = proofContainer(configuration.Runtime, proof.Version)
+	}
+	return proof
+}
+
+// proofContainer runs the guard proof's session as a ship's session in a container of the image: the scratch ship's socket opened as
+// the trierarch opens a ship's, each call checked on the host by the container guard check against the scratch home.
+func proofContainer(configured *config.Runtime, image string) claudecode.ProofContainer {
+	return func(ctx context.Context, scratch paths.Paths, entry reconciler.Entry, port int, env map[string]string, command []string) (int, error) {
+		running := container.Runtime{Binary: configured.Binary, Image: image, Homes: scratch.Homes, Sockets: scratch.Sockets, Memory: configured.Memory, Cpus: configured.Cpus}
+		sockets := shipSockets(scratch, "", running)
+		defer sockets.CloseAll()
+		if _, err := sockets.Open(entry.ShipID, entry.ShipFolder); err != nil {
+			return 0, fmt.Errorf("open the proof ship's socket: %w", err)
+		}
+		return running.RunOnce(ctx, entry.ShipID, entry.Folder, entry.ShipFolder, port, env, command)
 	}
 }
 
@@ -1112,7 +1181,7 @@ func harnessesOf(configuration config.Configuration, at paths.Paths, env map[str
 				Config:          at.Config,
 				// Claude Code is reported guarded only while detection proved the guard of its installed version (guard design 7.3).
 				GuardVersion: func(ctx context.Context) string {
-					return (claudecode.Detector{Run: detection.Run}).GuardVersion(ctx, at.Detected, cli.Version)
+					return (claudecode.Detector{Run: detection.Run}).GuardVersion(ctx, at.Detected, claudeGuardProofFor(configuration.Runtime))
 				},
 				Homes: homesOf(at, configuration.Runtime),
 				// In containers, a ship's home whose own top the host cannot give its write goes to the trash as the runtime moves it.

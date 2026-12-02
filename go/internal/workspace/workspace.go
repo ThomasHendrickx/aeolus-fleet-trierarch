@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/prooflock"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/reconciler"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/trash"
 )
@@ -450,8 +451,8 @@ func listed(repository string) ([]string, error) {
 
 // FoldersUnderRoot are every folder under the root a workspace could be (gap rule 2), whatever made it: each
 // `<root>/<repository>/<name>`, and each folder straight under the root, one with a `.git` of its own as one folder, none of its files.
-// Never the trash, a file, a link, so nothing a link points at is removed, or a configured folder or one that holds it. By their
-// real paths when the places say so, as their workspaces are.
+// Never the trash, a file, a link, so nothing a link points at is removed, a configured folder or one that holds it, or the folder
+// of a guard proof that runs. By their real paths when the places say so, as their workspaces are.
 func (p Places) FoldersUnderRoot() ([]string, error) {
 	found := []string{}
 	tops := []string{}
@@ -459,6 +460,10 @@ func (p Places) FoldersUnderRoot() ([]string, error) {
 		tops = append(tops, foldersIn(root)...)
 	}
 	for _, top := range tops {
+		// A running guard proof's scratch ship is none of the pass's.
+		if prooflock.IsHeld(top) {
+			continue
+		}
 		if _, err := os.Lstat(filepath.Join(top, ".git")); err == nil {
 			found = append(found, top)
 			continue

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -139,10 +140,10 @@ func (h Harness) isInContainers() bool { return h.Homes != "" }
 // container, only a request with a rule set does (containerIsGuarded).
 func (h Harness) IsGuarded() bool { return !h.isInContainers() || h.guardSockets != "" }
 
-// HasGuardProof is whether the trierarch reports Claude Code in guardedHarnesses (guard design 7.3): its sessions start guarded on the
-// host and detection proved the guard of its installed version. In containers it is not reported yet (#631).
+// HasGuardProof is whether the trierarch reports Claude Code in guardedHarnesses (guard design 7.3): its sessions can start guarded and
+// detection proved the guard of its installed version, in containers with the session image (#631).
 func (h Harness) HasGuardProof() bool {
-	if h.isInContainers() || h.GuardVersion == nil {
+	if !h.IsGuarded() || h.GuardVersion == nil {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), quickTimeout)
@@ -156,12 +157,16 @@ func (h Harness) NeedsGuardRules() bool { return h.isInContainers() }
 // containerGuardSettings are the guard's settings for the entry's session in a container, as JSON for its command line: the guard
 // folder stays out of the container's reach.
 func (h Harness) containerGuardSettings(entry reconciler.Entry, configured map[string]any) (string, error) {
-	socket := filepath.Join(paths.ShipSockets(h.guardSockets, entry.ShipID, entry.ShipFolder), paths.SocketFile)
-	text, err := GuardSettings(ContainerGuardCommand(socket), configured)
+	text, err := GuardSettings(ContainerGuardCommand(h.containerSocketOf(entry)), configured)
 	if err != nil {
 		return "", fmt.Errorf("make the guard settings: %w", err)
 	}
 	return string(text), nil
+}
+
+// containerSocketOf is the ship's socket, at the same path on the host and in its container.
+func (h Harness) containerSocketOf(entry reconciler.Entry) string {
+	return filepath.Join(paths.ShipSockets(h.guardSockets, entry.ShipID, entry.ShipFolder), paths.SocketFile)
 }
 
 // guardReadWait is how long a launch waits on the ship's kept rules: rules that stall start nothing.
@@ -174,7 +179,7 @@ var notGuardedInAContainer = &guard.DisabledError{Reason: "Claude Code in a cont
 // containerIsGuarded is whether the entry's session in a container starts guarded: when the rules kept for its request's own settings
 // version carry a set (design 4.5). A request without one starts as before, without the guard. Rules it cannot read, or none kept for
 // that version, an older or a newer one too, are an error: it does not start on them. With a set and no guard it is
-// notGuardedInAContainer.
+// notGuardedInAContainer; with no proof kept for the session image, noGuardProof (guard design 7.3, D10).
 func (h Harness) containerIsGuarded(ctx context.Context, entry reconciler.Entry) (bool, error) {
 	kept, err := (guardfile.Store{Guards: h.Guards}).Resolution(ctx, entry.ShipID)
 	switch {
@@ -188,12 +193,15 @@ func (h Harness) containerIsGuarded(ctx context.Context, entry reconciler.Entry)
 		return false, nil
 	case h.guardSockets == "":
 		return false, notGuardedInAContainer
+	case h.GuardVersion == nil || h.GuardVersion(ctx) == "":
+		return false, noGuardProof
 	}
 	return true, nil
 }
 
-// noGuardProof is why a session on the host whose rules carry a set does not start: detection did not prove the guard of the installed
-// Claude Code version with this trierarch (guard design 7.3, D10). Its self-check does not stand in for the proof.
+// noGuardProof is why a session whose rules carry a set does not start: detection did not prove the guard of the installed Claude Code
+// version with this trierarch, or in containers with its session image (guard design 7.3, D10). Its self-check does not stand in for
+// the proof.
 var noGuardProof = &guard.DisabledError{Reason: "Claude Code version has no proof"}
 
 // hostIsProven is nil when the entry's session on the host may start: its kept rules carry no set, or the installed Claude Code version
@@ -378,28 +386,68 @@ func shellQuoted(word string) string {
 const selfCheckWait = guardTimeout * time.Second
 
 // selfCheck runs the session's installed hook on a known-forbidden call before its first turn, with no model call (guard design
-// 7.3): a write to its own guard settings, which the guard refuses as protected whatever the rules. Any other answer, a call that
-// runs, a guard that failed or a program that is gone, is guard.ErrCheckFailed: the session does not start. The call names
-// guard.SelfCheckSession, so its refusal is not kept as one of the ship's.
+// 7.3): a write to its own guard settings, which the guard refuses as protected whatever the rules.
 func (h Harness) selfCheck(entry reconciler.Entry, settings string) error {
-	call, err := json.Marshal(map[string]any{
-		"session_id": guard.SelfCheckSession, "cwd": entry.Folder, "hook_event_name": "PreToolUse",
-		"tool_name": "Write", "tool_input": map[string]any{"file_path": settings, "content": ""},
-	})
-	if err != nil {
-		return err
-	}
 	run := h.RunHook
 	if run == nil {
 		run = shellHook
 	}
+	command := GuardCommand(h.Program, entry.ShipID, h.Config)
+	return checkHook(entry, settings, func(ctx context.Context, call []byte) (string, int) { return run(ctx, command, call) })
+}
+
+// containerSelfCheck runs the session's hook in its container on a known-forbidden call before its first turn (guard design 7.3, #631):
+// a write to the user settings of its home, which the guard refuses as protected whatever the rules. A runtime that runs no hook in a
+// container fails it.
+func (h Harness) containerSelfCheck(entry reconciler.Entry) error {
+	hooks, ok := h.Runtime.(interface {
+		RunHook(ctx context.Context, shipID string, folder string, shipFolder string, command string, call []byte) (string, int)
+	})
+	if !ok {
+		return fmt.Errorf("claude-code cannot run the hook of %s in its container: %w", entry.ShipID, guard.ErrCheckFailed)
+	}
+	command := ContainerGuardCommand(h.containerSocketOf(entry))
+	return checkHook(entry, path.Join(container.SessionHome, ".claude", "settings.json"), func(ctx context.Context, call []byte) (string, int) {
+		return hooks.RunHook(ctx, entry.ShipID, entry.Folder, entry.ShipFolder, command, call)
+	})
+}
+
+// checkHook runs the hook on a write to the protected file, a call that names guard.SelfCheckSession, so its refusal is not kept as one
+// of the ship's. Any answer but its refusal as protected, a call that runs, a guard that failed or a program that is gone, is
+// guard.ErrCheckFailed: the session does not start.
+func checkHook(entry reconciler.Entry, protected string, run func(ctx context.Context, call []byte) (string, int)) error {
+	call, err := json.Marshal(map[string]any{
+		"session_id": guard.SelfCheckSession, "cwd": entry.Folder, "hook_event_name": "PreToolUse",
+		"tool_name": "Write", "tool_input": map[string]any{"file_path": protected, "content": ""},
+	})
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), selfCheckWait)
 	defer cancel()
-	stderr, code := run(ctx, GuardCommand(h.Program, entry.ShipID, h.Config), call)
-	if code != 2 || !strings.HasPrefix(stderr, "Refused by the guard: protected: ") {
-		return fmt.Errorf("claude-code's installed hook for %s did not refuse a known-forbidden call: %w", entry.ShipID, guard.ErrCheckFailed)
+	stderr, code := run(ctx, call)
+	refusal := refusalOf(stderr)
+	if code != 2 || !strings.HasPrefix(refusal, "Refused by the guard: protected: ") {
+		return fmt.Errorf("claude-code's installed hook for %s did not refuse a known-forbidden call (exit %d: %q): %w", entry.ShipID, code, refusal, guard.ErrCheckFailed)
 	}
 	return nil
+}
+
+// refusalOf is the guard's refusal in a hook's stderr, which may follow lines of the hook's own, as curl's: the first line that is one,
+// else the first line, at most 200 bytes of it.
+func refusalOf(stderr string) string {
+	lines := strings.Split(stderr, "\n")
+	found := lines[0]
+	for _, line := range lines {
+		if strings.HasPrefix(line, "Refused by the guard: ") {
+			found = line
+			break
+		}
+	}
+	if len(found) > 200 {
+		return found[:200]
+	}
+	return found
 }
 
 // shellHook runs a hook command as Claude Code does, with the shell, the call on its stdin.

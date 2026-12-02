@@ -10,84 +10,37 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/approval"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/permissions"
 )
 
-// TestARealClaudeCodeSessionHidesThePermissionToolAndListsTheArgoDenial uses the
-// installed harness and a deterministic model server, without an account or key.
-func TestARealClaudeCodeSessionHidesThePermissionToolAndListsTheArgoDenial(t *testing.T) {
-	realPermissionCall(t, false)
-}
-
-func TestARealClaudeCodePermissionWaitKeepsProgressPastTheSilentHTTPLimit(t *testing.T) {
-	realPermissionCall(t, true)
-}
-
-// The real harness must hold an HTTP permission call past its 60-second silent
-// limit. Only the injected permission limit is shortened; progress stays 20s.
-type permissionTryClock struct{}
-
-func (permissionTryClock) NewTimer(time.Duration) permissions.Timer {
-	return permissions.SystemClock{}.NewTimer(65 * time.Second)
-}
-
-func realPermissionCall(t *testing.T, isPerson bool) {
+// TestARealClaudeCodeSessionHidesThePermissionToolAndListsTheChecksRefusal uses the installed harness and a deterministic model server,
+// without an account or key: the approval check refuses the call at once, as asked, and records its request.
+func TestARealClaudeCodeSessionHidesThePermissionToolAndListsTheChecksRefusal(t *testing.T) {
 	if os.Getenv("AEOLUS_TEST_CLAUDE_CODE") != "1" {
 		t.Skip("runs the installed Claude Code: AEOLUS_TEST_CLAUDE_CODE=1")
 	}
 	root := t.TempDir()
 	sessions := filepath.Join(root, "sessions")
 	aSession(t, sessions, scout, os.Getpid(), Access{Token: "test-session", Servers: []string{permissions.Server}})
-	var reads atomic.Int32
-	var mu sync.Mutex
-	report := permissions.Report{State: "working", Note: "before", Revision: "before"}
-	fleet := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		if r.Header.Get("Authorization") != "Bearer test-crew" {
-			http.Error(w, "unexpected fleet call", 400)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/api/v1/ship/whoami":
-			reads.Add(1)
-			name := "argo"
-			if isPerson {
-				name = "thomas"
-			}
-			_ = json.NewEncoder(w).Encode(map[string]string{"ownerShipId": "shp_01m6jyczpnpp5c0vxh54c966cz", "ownerName": name})
-		case "/api/v1/ship/reportLog":
-			_ = json.NewEncoder(w).Encode(map[string]any{"report": report})
-		case "/api/v1/ship/report":
-			if json.NewDecoder(r.Body).Decode(&report) != nil {
-				http.Error(w, "invalid report", 400)
-				return
-			}
-			report.Revision = "waiting"
-			fmt.Fprint(w, `{}`)
-		default:
-			http.Error(w, "unexpected fleet call", 400)
-		}
-	}))
-	defer fleet.Close()
 	channelFolder, err := os.MkdirTemp("", "permissions-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(channelFolder) })
 	socket := filepath.Join(channelFolder, "p.sock")
-	channel, err := permissions.Listen(socket, func(ship, token string) bool { return AuthorizesPermission(sessions, ship, token) }, permissions.Fleet{URL: fleet.URL, Clock: permissionTryClock{}, TokenOf: func(string) string { return "test-crew" }})
+	store := approval.Files{Guards: filepath.Join(root, "guard")}
+	check := &approval.Approvals{Store: store, Now: time.Now, NewID: func() string { return "3f1c2a9e-7b4d-4e8a-9c1f-2d6b8e0a5c47" }, Mask: func(text string) string { return text }, Background: func(func()) {}, Log: func(string) {}}
+	channel, err := permissions.Listen(socket, func(ship, token string) bool { return AuthorizesPermission(sessions, ship, token) }, check)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer channel.Close()
-	proxy := httptest.NewServer(Proxy{Sessions: sessions, PermissionCalls: NewPermissionCalls(), PermissionWait: func(ctx context.Context, ship, token string, request permissions.Request) permissions.Decision {
+	proxy := httptest.NewServer(Proxy{Sessions: sessions, Permission: func(ctx context.Context, ship, token string, request permissions.Request) permissions.Decision {
 		return (permissions.Client{Socket: socket, Token: token}).Ask(ctx, ship, request)
 	}})
 	defer proxy.Close()
@@ -165,9 +118,6 @@ func realPermissionCall(t *testing.T, isPerson bool) {
 	if err != nil {
 		t.Fatalf("Claude Code: %v\n%s", err, output)
 	}
-	if reads.Load() != 1 {
-		t.Fatalf("whoami reads = %d, want 1; output %s", reads.Load(), output)
-	}
 	if exposed.Load() {
 		t.Fatal("permission tool was exposed in the model's tool list")
 	}
@@ -185,20 +135,13 @@ func realPermissionCall(t *testing.T, isPerson bool) {
 			}
 		}
 	}
-	message := "this ship's owner is argo: nobody is asked"
-	if isPerson {
-		message = "not answered in 30 minutes; the question was withdrawn"
-	}
+	message := "asked your owner; a yes lets you retry this exact action"
 	if !denied || !strings.Contains(string(output), message) {
 		t.Fatalf("no permission denial %q: %s", message, output)
 	}
-	mu.Lock()
-	restored := report.State == "working" && report.Note == "before"
-	mu.Unlock()
-	if !restored {
-		t.Fatal("entry report was not restored")
+	if state, err := store.Load(scout); err != nil || len(state.Requests) != 1 {
+		t.Fatalf("requests = %+v, %v; want the call recorded", state.Requests, err)
 	}
-
 	if _, err := os.Stat(filepath.Join(root, "denied.txt")); !os.IsNotExist(err) {
 		t.Fatalf("denied action created the file, stat = %v", err)
 	}

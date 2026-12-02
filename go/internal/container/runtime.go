@@ -100,10 +100,20 @@ type Runtime struct {
 func containerName(shipID string) string { return prefix + shipID }
 
 func (r Runtime) run(args ...string) (string, error) {
+	return r.runWithin(context.Background(), args...)
+}
+
+// runWithin runs the binary with the words, ended at ctx's deadline.
+func (r Runtime) runWithin(ctx context.Context, args ...string) (string, error) {
 	if r.Run != nil {
 		return r.Run(args...)
 	}
-	said, err := exec.Command(r.Binary, args...).Output()
+	command := exec.CommandContext(ctx, r.Binary, args...)
+	if ctx.Done() != nil {
+		// A child it forked may hold its output open after it was ended.
+		command.WaitDelay = time.Second
+	}
+	said, err := command.Output()
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && len(exit.Stderr) > 0 {
@@ -164,9 +174,14 @@ func (r Runtime) holds() sessions.Runtime {
 // no longer listed, whatever the kill and the remove said: until then the session may still write its folder, which the host then
 // does not read.
 func (r Runtime) stopContainer(shipID string) error {
-	_, _ = r.run("kill", containerName(shipID))
-	_, removeErr := r.run("rm", "--force", containerName(shipID))
-	listed, err := r.run("ps", "--all", "--filter", "label="+ownerLabel+"="+owner, "--format", "{{.Names}} {{.State}}")
+	return r.stopContainerWithin(context.Background(), shipID)
+}
+
+// stopContainerWithin stops the ship's container as stopContainer does, each of its calls ended at ctx's deadline.
+func (r Runtime) stopContainerWithin(ctx context.Context, shipID string) error {
+	_, _ = r.runWithin(ctx, "kill", containerName(shipID))
+	_, removeErr := r.runWithin(ctx, "rm", "--force", containerName(shipID))
+	listed, err := r.runWithin(ctx, "ps", "--all", "--filter", "label="+ownerLabel+"="+owner, "--format", "{{.Names}} {{.State}}")
 	if err != nil {
 		return fmt.Errorf("list the containers after stopping %s: %w", shipID, err)
 	}

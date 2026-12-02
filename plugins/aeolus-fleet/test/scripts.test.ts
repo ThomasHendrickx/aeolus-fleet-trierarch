@@ -2059,6 +2059,29 @@ describe('the hand-over (#756): the watcher receives one delivery, and the hooks
       expect(stub.calls).toHaveLength(calls);
     });
 
+    it('tells the idle session one line of the trierarch\'s own, marking its turn busy, and takes nothing from the fleet (approval path 4.7)', async () => {
+      fleet = await startRoutedStubFleet({ '/api/v1/ship/turn': [taken] });
+      crewedByATrierarch(fleet.url);
+      aTurnEnded();
+      const line = 'Your owner allowed once: Run `rm -rf build`. Retry this exact action.';
+
+      const result = await start('aeolus-push.sh', { args: ['tell'], stdin: line, env: NO_WAITS }).done;
+
+      expect(result).toMatchObject({ status: 0, stdout: `${line}\n` });
+      expect(turn().stdout).toMatch(/^busy /);
+      expect(callsTo(fleet, '/api/v1/ship/pushReceive')).toHaveLength(0);
+    });
+
+    it('tells nothing while the turn is busy, so the line waits for the next idle', async () => {
+      fleet = await startRoutedStubFleet({ '/api/v1/ship/turn': [taken] });
+      crewedByATrierarch(fleet.url);
+      aPromptSubmitted();
+
+      const result = await start('aeolus-push.sh', { args: ['tell'], stdin: 'Your owner denied: Run `ls`.', env: NO_WAITS }).done;
+
+      expect(result).toMatchObject({ status: 1, stdout: '' });
+    });
+
     it('reports no handed task for a permission question before hand-over', () => {
       crewedByATrierarch('https://fleet.example');
       expect(run('aeolus-push.sh', { args: ['permission-context'] })).toMatchObject({ status: 0, stdout: '{}\n' });
@@ -2330,6 +2353,63 @@ describe('the hand-over (#756): the watcher receives one delivery, and the hooks
 
         expect(callsTo(stub, '/api/v1/ship/notHandled').map((call) => call.body)).toEqual([`{"deliveryId":"${DELIVERY_ID}","reason":"the session it was handed once more to died too (the trierarch starts it again)"}`]);
         expect(store()).toEqual([]);
+      });
+    });
+
+    describe('an answer to an approval question waits for the trierarch to count it (approval path 4.3)', () => {
+      const APPROVAL_QUESTION_ID = '00000000-0000-4000-8000-000000000001';
+      const anApprovalAnswer = () =>
+        aDelivery({ contentType: 'application/vnd.aeolus.answer+json', payload: JSON.stringify({ questionId: APPROVAL_QUESTION_ID, option: 1 }), inReplyTo: 'msg_01m4raygfdtsjfbnmpvqjzn0aa' });
+      const approvalReceive = () => start('aeolus-push.sh', { args: ['approval-receive'], env: NO_WAITS }).done;
+
+      /** The trierarch asked an approval question for the idle session, its answer in the fleet. */
+      async function askedAnApproval(routes: Record<string, readonly StubAnswer[]>): Promise<StubFleet> {
+        fleet = await startRoutedStubFleet({
+          '/api/v1/ship/ask': [{ status: 200, body: { messageId: 'msg_01m4raygfdtsjfbnmpvqjzn0aa' } }],
+          '/api/v1/ship/pushReceive': [receiving(anApprovalAnswer()), receiving()],
+          '/api/v1/ship/handed': [handedOk],
+          '/api/v1/ship/turn': [taken],
+          ...routes,
+        });
+        crewedByATrierarch(fleet.url);
+        const asked = await start('aeolus-ask.sh', {
+          args: ['ask', '--id', APPROVAL_QUESTION_ID, '--approval', `{"requestId":"${APPROVAL_QUESTION_ID}"}`, '--selector', '{"kind":"ship","name":"thomas"}', '--title', 'Approve: Run `ls`', '--option', 'Allow once', 'Once.', '--option', 'Deny', 'No.', '--pick', '2', 'Nothing runs without your yes.', '--model', 'claude-opus-5-5'],
+        }).done;
+        expect(asked.status).toBe(0);
+        aTurnEnded();
+        return fleet;
+      }
+
+      it('hands over no answer the trierarch read and left unfinished, as while whoami does not answer', async () => {
+        const stub = await askedAnApproval({});
+        expect(JSON.parse((await approvalReceive()).stdout)).toMatchObject({ deliveryId: DELIVERY_ID });
+
+        expect(await hand()).toMatchObject({ status: 1, stdout: '' });
+        expect(callsTo(stub, '/api/v1/ship/handed')).toHaveLength(0);
+        expect(JSON.parse((await approvalReceive()).stdout)).toMatchObject({ deliveryId: DELIVERY_ID });
+      });
+
+      it("hands over no answer its own push receive brought before the trierarch read it", async () => {
+        const stub = await askedAnApproval({});
+
+        expect(await hand()).toMatchObject({ status: 1, stdout: '' });
+        expect(callsTo(stub, '/api/v1/ship/handed')).toHaveLength(0);
+        expect(JSON.parse((await approvalReceive()).stdout)).toMatchObject({ deliveryId: DELIVERY_ID });
+      });
+
+      it('hands over an answer the trierarch left for ordinary hand-over', async () => {
+        await askedAnApproval({ '/api/v1/ship/ack': [acknowledged] });
+        await approvalReceive();
+        expect((await start('aeolus-push.sh', { args: ['approval-finish', DELIVERY_ID, 'keep'] }).done).status).toBe(0);
+
+        expect(await hand()).toMatchObject({ status: 0, stdout: HAND_OVER_LINE });
+      });
+
+      it('hands over an answer to an approval question once it is withdrawn', async () => {
+        await askedAnApproval({ '/api/v1/ship/send': [{ status: 200, body: { messageId: 'msg_01m4raygfdtsjfbnmpvqjzn0ab' } }] });
+        expect((await start('aeolus-ask.sh', { args: ['withdraw', APPROVAL_QUESTION_ID, '--model', 'claude-opus-5-5'] }).done).status).toBe(0);
+
+        expect(await hand()).toMatchObject({ status: 0, stdout: HAND_OVER_LINE });
       });
     });
   });

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/activity"
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/approval"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/guard"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/mcpconfiguration"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/receiving"
@@ -161,6 +162,8 @@ type Client struct {
 	CrewToken  string
 	// OnAnswer records contact with the fleet, including a refusal.
 	OnAnswer func()
+	// Approvals are each running ship's approvals, stated with its crew status (approval path 4.8); false when they cannot be read.
+	Approvals func(shipID string) (approval.Status, bool)
 }
 
 func (c Client) call(at request, answer any) error {
@@ -269,6 +272,12 @@ func (c Client) writeStatus(shipID string, crew reconciler.Status, applied *guar
 	body := map[string]any{"shipId": shipID, "status": crew.Status, "attempt": crew.Attempt, "startedAt": started}
 	if applied != nil {
 		body["guard"] = applied
+	}
+	// A running status states the approvals each time: core reads one without them as unknown.
+	if c.Approvals != nil && crew.Status == "running" {
+		if approvals, ok := c.Approvals(shipID); ok {
+			body["approvals"] = approvals
+		}
 	}
 	return c.call(request{path: "/fleet/reportCrewStatus", crewToken: c.CrewToken, body: body}, &map[string]any{})
 }

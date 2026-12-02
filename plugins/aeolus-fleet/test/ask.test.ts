@@ -212,6 +212,52 @@ describe('aeolus-ask.sh ask', () => {
     expect(result.stdout + result.stderr).not.toContain(CREW_TOKEN);
   });
 
+  it('asks again under the uuid it is given, with the same idempotency key, so a retried approval request is the same question', async () => {
+    fleet = await crewedAt([sent, sent]);
+
+    await run('aeolus-ask.sh', ['ask', '--id', QUESTION_ID, ...aQuestion]);
+    await run('aeolus-ask.sh', ['ask', '--id', QUESTION_ID, ...aQuestion]);
+
+    const sends = sendsOf(fleet);
+    expect(sends.map(({ payload }) => questionSchema.parse(payload).id)).toEqual([QUESTION_ID, QUESTION_ID]);
+    expect(sends.map(({ idempotencyKey }) => idempotencyKey)).toEqual([`question-${QUESTION_ID}`, `question-${QUESTION_ID}`]);
+  });
+
+  it.each(['not-a-uuid', ''])('refuses an --id %s that is not a uuid, and sends nothing', async (id) => {
+    fleet = await crewedAt([sent]);
+
+    const result = await run('aeolus-ask.sh', ['ask', '--id', id, ...aQuestion]);
+
+    expect(result.status).toBe(2);
+    expect(fleet.calls).toHaveLength(0);
+  });
+
+  it('carries the approval field it is given, as an approval request (approval path 4.1)', async () => {
+    fleet = await crewedAt([sent]);
+    const approval = {
+      requestId: QUESTION_ID,
+      ship: { id: SHIP_ID, name: 'scout' },
+      action: { harness: 'claude-code', tool: 'Bash', input: { command: 'rm -rf "build"' }, cutBytes: 0 },
+      why: { task: null },
+      trigger: { kind: 'harness-permission' },
+      chain: ['scout'],
+    };
+
+    const result = await run('aeolus-ask.sh', ['ask', '--approval', JSON.stringify(approval), ...aQuestion]);
+
+    expect(result.status).toBe(0);
+    expect(questionSchema.parse(theSend(fleet)?.payload).approval).toEqual(approval);
+  });
+
+  it.each(['[]', 'not json', '{"a":1} {"b":2}'])('refuses an --approval %s that is not one JSON object, and sends nothing', async (approval) => {
+    fleet = await crewedAt([sent]);
+
+    const result = await run('aeolus-ask.sh', ['ask', '--approval', approval, ...aQuestion]);
+
+    expect(result.status).toBe(2);
+    expect(fleet.calls).toHaveLength(0);
+  });
+
   it('gives every question a uuid and an idempotency key of its own', async () => {
     fleet = await crewedAt([sent, sent]);
 

@@ -226,7 +226,7 @@ func (c Checker) judgeWritePath(set *Set, w resolvedWrite) *verdict {
 func judgeCommand(set *Set, run invocation) *verdict {
 	rules := set.Rules.Commands
 	for _, rule := range rules.Deny {
-		matched, unresolvable := matchCommand(rule, run)
+		matched, unresolvable := matchCommandDeny(rule, run)
 		if unresolvable != "" {
 			return mechanism("unresolvable: " + unresolvable)
 		}
@@ -247,6 +247,36 @@ func judgeCommand(set *Set, run invocation) *verdict {
 		}
 	}
 	return &verdict{rule: "commands.allow lacks " + run.name, set: set}
+}
+
+// matchCommandDeny treats a final bare option in a deny rule as a match
+// anywhere after the literal argument prefix.
+func matchCommandDeny(rule CommandRule, run invocation) (bool, string) {
+	if len(rule.Args) == 0 {
+		return matchCommand(rule, run)
+	}
+	prefixLen := len(rule.Args) - 1
+	option := rule.Args[prefixLen]
+	if !strings.HasPrefix(option, "-") || option == "-" || option == "--" || strings.Contains(option, "=") {
+		return matchCommand(rule, run)
+	}
+
+	prefix := CommandRule{Command: rule.Command, Args: rule.Args[:prefixLen]}
+	matched, unresolvable := matchCommand(prefix, run)
+	if !matched {
+		return false, unresolvable
+	}
+
+	for _, arg := range run.args[prefixLen:] {
+		if !arg.literal {
+			return false, "argument " + arg.source + " of " + run.name
+		}
+		name, _, _ := strings.Cut(arg.text, "=")
+		if name == option {
+			return true, ""
+		}
+	}
+	return false, ""
 }
 
 // matchCommand is whether the command is the rule's command with its first

@@ -90,11 +90,12 @@ func TestARealClaudeCodeSessionDoesNotRunACallWhenTheGuardsProgramIsGone(t *test
 
 func TestARealClaudeCodeSessionDoesNotRunACallWhenTheGuardMissesItsDeadline(t *testing.T) {
 	session := aRealGuardedSession(t, noTouch)
-	// A refusal kept through a pipe no one reads hangs until the guard's own deadline answers.
-	if err := os.MkdirAll(guardfile.Folder(session.at.Guard, realGuardShip), 0o700); err != nil {
+	// The kept state read through a pipe no one writes never ends, so the guard's own deadline answers. (A refusal kept through a pipe
+	// is no stall: it is appended without blocking, fails at once and the call is refused as unrecorded.)
+	if err := os.Remove(session.at.State); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Mkfifo(filepath.Join(guardfile.Folder(session.at.Guard, realGuardShip), "refusals.jsonl"), 0o600); err != nil {
+	if err := syscall.Mkfifo(session.at.State, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
