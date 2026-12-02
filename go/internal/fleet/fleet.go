@@ -249,15 +249,6 @@ func (c Client) Release(shipID string) error {
 	return c.call(request{path: "/fleet/release", crewToken: c.CrewToken, body: map[string]string{"shipId": shipID}}, &map[string]any{})
 }
 
-// ConfirmRelease confirms a removed request is ended here: the request goes.
-func (c Client) ConfirmRelease(shipID string, report *reconciler.ReleaseReport) error {
-	body := struct {
-		ShipID        string                    `json:"shipId"`
-		ReleaseReport *reconciler.ReleaseReport `json:"releaseReport,omitempty"`
-	}{shipID, report}
-	return c.call(request{path: "/fleet/confirmCrewRelease", crewToken: c.CrewToken, body: body}, &map[string]any{})
-}
-
 // WriteStatus writes a crew status with its restart attempt and when the session running now started, empty while none runs.
 func (c Client) WriteStatus(shipID string, status string, attempt int, startedAt string) error {
 	return c.writeStatus(shipID, reconciler.Status{Status: status, Attempt: attempt, StartedAt: startedAt}, nil)
