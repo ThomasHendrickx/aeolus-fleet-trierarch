@@ -883,6 +883,19 @@ aeolus_store_put() {
     printf '%s' "$delivery" > "$dir/$id.json" || return 1
     aeolus_current_lease_key > "$dir/$id.lease" || return 1
     aeolus_store_mark "$id" received || return 1
+    # An approval request is kept, and what answers or withdraws one passed
+    # up is the plugin's to relay (aeolus-ask.sh): it takes the delivery, the
+    # session sees none. A relay the fleet did not take leaves the delivery
+    # unacknowledged and out of the store, so the fleet hands it over again.
+    case "$delivery" in
+      *application/vnd.aeolus.question+json*|*application/vnd.aeolus.answer+json*|*application/vnd.aeolus.question-withdrawal+json*)
+        "$(dirname "${BASH_SOURCE[0]}")/aeolus-ask.sh" intercept "$id" >/dev/null 2>&1
+        case "$?" in
+          0) return 1 ;;
+          4) aeolus_store_drop "$id"; return 1 ;;
+        esac
+        ;;
+    esac
   fi
   # The fleet's last hand-over number counts on, when the store lost its own.
   number="$(printf '%s' "$delivery" | sed -n 's/.*"handOverNumber"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')"

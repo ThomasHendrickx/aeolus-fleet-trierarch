@@ -135,6 +135,25 @@ describe('the crew-a-ship skill', () => {
     expect(codexSkill).toContain('`scripts/aeolus-ask.sh ask');
   });
 
+  it('tells an agent owner, in both harnesses, to decide or pass up every approval request, passing with aeolus-ask.sh pass and deciding with decidedBy (approval path 4.4)', () => {
+    for (const skill of [claudeSkill, codexSkill]) {
+      expect(skill).toContain('`approval`');
+      expect(skill).toMatch(/aeolus-ask\.sh"? pass <questionId>/);
+      expect(skill).toContain('`decidedBy`');
+      expect(skill).toContain('{ "kind": "agent", "name": "<your ship name>" }');
+      expect(skill).toContain('the plugin relays');
+    }
+  });
+
+  it('tells an agent owner, in both harnesses, to read whoami afresh before deciding, and never to decide with no person at the root (approval path 4.4)', () => {
+    for (const skill of [claudeSkill, codexSkill]) {
+      expect(skill).toContain('Before you decide, read `whoami` afresh');
+      expect(skill).toContain('when its `ownerRoot` is not `person`, do not decide: pass it up');
+      expect(skill).toContain('answers the child with the no-person denial and asks nobody');
+      expect(skill).toContain('decide only a request whose sender is the ship its `approval.chain` lists last');
+    }
+  });
+
   it('says ask over the fleet once, in the trierarch line, not again after it, in both harnesses (#598)', () => {
     expect(claudeSkill.match(/over the fleet/g)).toHaveLength(1);
     expect(codexSkill.match(/over the fleet/g)).toHaveLength(1);

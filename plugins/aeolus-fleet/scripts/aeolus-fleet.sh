@@ -268,4 +268,13 @@ fi
 [ "$status" = 200 ] || refused "$command" "$token"
 # A ping the watcher handed over is handled once pong answered it.
 [ "$command" != pong ] || aeolus_store_ponged "$2"
+# What receive answers goes through the approval path as the push receive's
+# store does (aeolus-ask.sh): requests kept, answers and withdrawals relayed.
+if [ "$command" = receive ]; then
+  case "$body" in
+    *application/vnd.aeolus.question+json*|*application/vnd.aeolus.answer+json*|*application/vnd.aeolus.question-withdrawal+json*)
+      body="$(printf '%s' "$body" | "$(dirname "${BASH_SOURCE[0]}")/aeolus-ask.sh" receive-answer)"
+      ;;
+  esac
+fi
 printf '%s\n' "$body"
