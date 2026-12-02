@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { ShipId } from '@aeolus-fleet/common';
+import { unwrap } from '@aeolus-fleet/core/testing';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import { z } from 'zod';
 
@@ -267,6 +268,37 @@ describe("a ship's folder", () => {
 
     expect(holding).toEqual([]);
     expect(existsSync(join(machine.trierarchHome, 'sessions', scout, 'hold.pid'))).toBe(true);
+  });
+
+  it.each([true, false])('keeps the release report when the worktree is removed (dirty: %s)', async (isDirty) => {
+    await fleet.crewInRepositories(scout, { main: REPOSITORY, harness: 'claude-code' });
+    await expect.poll(() => sessionOf(machine, 'scout').starts().length, { timeout: CREWED_WITHIN_MS }).toBe(1);
+    const main = sessionOf(machine, 'scout').main;
+    if (isDirty) {
+      const tracked = git(main, 'ls-files').split('\n')[0] ?? '';
+      expect(tracked).toBeTruthy();
+      writeFileSync(join(main, tracked), 'modified\n');
+      writeFileSync(join(main, 'new draft.txt'), 'untracked\n');
+    }
+
+    await fleet.removeCrewRequest(scout);
+
+    await expect.poll(async () => unwrap(await fleet.useCases.getShip(fleet.argo, { shipId: scout })), { timeout: CLEARED_WITHIN_MS }).toMatchObject({
+      crewRequest: null,
+    });
+    const ship = unwrap(await fleet.useCases.getShip(fleet.argo, { shipId: scout }));
+    expect(ship).toMatchObject({
+      releaseReport: {
+        state: 'listed',
+        repositories: [{
+          repository: REPOSITORY,
+          files: isDirty ? [{ path: git(machine.repository, 'ls-files').split('\n')[0], change: 'modified' }, { path: 'new draft.txt', change: 'untracked' }] : [],
+          total: isDirty ? 2 : 0,
+          isCut: false,
+        }],
+      },
+    });
+    expect(existsSync(main)).toBe(false);
   });
 
   it('goes whole when its crew request is removed, once its session stopped', async () => {

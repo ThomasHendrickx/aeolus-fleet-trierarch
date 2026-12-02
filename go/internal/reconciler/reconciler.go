@@ -110,6 +110,8 @@ type NamedRepository struct {
 
 // Entry is one ship the trierarch crews, from the crew request assigned to it, with the settings of the version it crewed.
 type Entry struct {
+	// ReleaseReport is saved before removing the worktree so confirmation can be retried.
+	ReleaseReport   *ReleaseReport    `json:"releaseReport,omitempty"`
 	ShipID          string            `json:"shipId"`
 	ShipName        string            `json:"shipName,omitempty"`
 	SettingsVersion int               `json:"settingsVersion"`

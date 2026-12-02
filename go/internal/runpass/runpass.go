@@ -44,7 +44,7 @@ type Fleet interface {
 	StartingSecret(shipID string) (string, error)
 	RegisterShip(shipID string, secret string, harness string) (string, error)
 	Release(shipID string) error
-	ConfirmRelease(shipID string) error
+	ConfirmRelease(shipID string, report *reconciler.ReleaseReport) error
 	WriteStatus(shipID string, status string, attempt int, startedAt string) error
 	// GiveBack gives a request back; the fleet's refusal is answered, not failed.
 	GiveBack(shipID string, settingsVersion int, reason string) (*fleet.Refusal, error)
@@ -279,6 +279,7 @@ type Workspace interface {
 	Unsaved(folder string) ([]string, error)
 	// UnsavedInShipFolder is what removing each repository the ship folder holds would discard, by the repository's folder.
 	UnsavedInShipFolder(folder string) ([]workspace.Held, error)
+	ReleaseReport(ctx context.Context, entry reconciler.Entry) reconciler.ReleaseReport
 	Remove(entry reconciler.Entry) error
 	// FoldersUnderRoot are every folder under the root a workspace could be, whatever made it (gap rule 2); never the trash, a link or a
 	// configured folder.
@@ -833,7 +834,7 @@ func (p Pass) carryOut(ctx context.Context, state reconciler.State, action recon
 		}
 		return p.release(ctx, state, entry)
 	case reconciler.Confirm:
-		return state, p.Fleet.ConfirmRelease(action.ShipID)
+		return state, p.Fleet.ConfirmRelease(action.ShipID, nil)
 	case reconciler.Forget:
 		// Its request is no longer assigned here, as when its ship is retired or moved to another trierarch: its workspace goes as a release's does (gap rule 1).
 		if err := p.stop(action.ShipID); err != nil {
@@ -1164,7 +1165,20 @@ func (p Pass) release(ctx context.Context, state reconciler.State, entry reconci
 			return state, err
 		}
 	}
-	if err := p.endWorkspace(entry); err != nil {
+	if err := p.endWorkspaceBeforeRemoval(entry, func() error {
+		if entry.ReleaseReport != nil {
+			return nil
+		}
+		report := p.Workspace.ReleaseReport(ctx, entry)
+		entry.ReleaseReport = &report
+		var err error
+		state, err = p.put(state, entry)
+		if err != nil {
+			entry.ReleaseReport = nil
+			state.Entries[entry.ShipID] = entry
+		}
+		return err
+	}); err != nil {
 		return state, err
 	}
 	if p.GuardRules != nil {
@@ -1175,14 +1189,11 @@ func (p Pass) release(ctx context.Context, state reconciler.State, entry reconci
 			return state, err
 		}
 	}
-	if state, err = p.remove(state, entry.ShipID); err != nil {
-		return state, err
-	}
-	if err := p.Fleet.ConfirmRelease(entry.ShipID); err != nil {
+	if err := p.confirmRelease(entry); err != nil {
 		return state, err
 	}
 	p.Log(fmt.Sprintf("%s (%s): released, its worktree removed", nameOf(entry), entry.ShipID))
-	return state, nil
+	return p.remove(state, entry.ShipID)
 }
 
 // giveBack gives back a request it cannot crew, with why. The session of the entry it crewed with stops first; then, given back or refused, its workspace goes as a release's does, and the entry only after it, so a failed removal is tried again on the next pass, the request then no longer assigned here.
@@ -1295,8 +1306,12 @@ func (p Pass) deleteIdentity(entry reconciler.Entry) error {
 	return nil
 }
 
-// endWorkspace ends the workspace of an entry whose crew ended here (gap rule 1): what runs in its worktree stops, its last usage is sent, its identity goes, then a worktree it made is removed whatever it holds. What it held is logged, and nobody is told: saving is the session's job. A usage send that fails leaves it all for the next pass. A configured folder is never removed.
+// endWorkspace ends the workspace of an entry whose crew ended here (gap rule 1): what runs in its worktree stops, its last usage is sent, its identity goes, then a worktree it made is removed whatever it holds. What it held is logged. A usage send that fails leaves it all for the next pass. A configured folder is never removed.
 func (p Pass) endWorkspace(entry reconciler.Entry) error {
+	return p.endWorkspaceBeforeRemoval(entry, nil)
+}
+
+func (p Pass) endWorkspaceBeforeRemoval(entry reconciler.Entry, beforeRemoval func() error) error {
 	isWorktree := entry.Folder != "" && entry.Workspace.Kind == "repositories"
 	// The ship's folder goes whole, so what runs anywhere in it stops, not only in its repositories (#436); a ship crewed before the ship folders has only its worktree. A configured folder is never stopped in.
 	stopFolder := entry.ShipFolder
@@ -1320,14 +1335,19 @@ func (p Pass) endWorkspace(entry reconciler.Entry) error {
 	if err := p.removeEnd(entry.ShipID); err != nil {
 		return err
 	}
-	if !isWorktree {
-		// A ship in a configured folder has its own folder too, which goes with it; the configured folder stays.
-		return p.Workspace.Remove(entry)
+	var held []workspace.Held
+	if isWorktree {
+		var err error
+		held, err = p.heldIn(entry)
+		if err != nil {
+			// What it holds is not known, so it is not removed unlogged: the next pass reads it again.
+			return err
+		}
 	}
-	held, err := p.heldIn(entry)
-	if err != nil {
-		// What it holds is not known, so it is not removed unlogged: the next pass reads it again.
-		return err
+	if beforeRemoval != nil {
+		if err := beforeRemoval(); err != nil {
+			return err
+		}
 	}
 	if err := p.Workspace.Remove(entry); err != nil {
 		return err
