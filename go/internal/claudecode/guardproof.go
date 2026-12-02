@@ -41,11 +41,14 @@ const (
 	proofModel = "claude-sonnet-4-6"
 	// proofTimeout is the longest the proof's session may take.
 	proofTimeout = 2 * ProbeTimeout
+	// proofOversightGrace is the scratch ship's oversight grace in seconds: its scratch home reached the fleet when the ship was kept,
+	// and the grace outlasts the proof's run.
+	proofOversightGrace = "3600"
 )
 
 // proofRules are the rules of the scratch ship: a set that denies one command and each tool kind.
 func proofRules(shipID string) string {
-	return `{"fleetId":"flt_01m3tb1zgr5h2ffee12xnch8sv","pluginShipId":"shp_01m6jyczpnpp5c0vxh54c966cz","shipId":"` + shipID + `","settingsVersion":1,"sets":[{"name":"claude-code-guard-proof","repository":"aeolus/guard","commit":"abcdef1234","file":"claude-code-guard-proof.yaml","floor":false,"rules":{"commands":{"deny":[{"command":"touch"}]},"tools":{"deny":["file-write","file-read","web","agent","mcp:guard_probe/check"]}}}]}`
+	return `{"fleetId":"flt_01m3tb1zgr5h2ffee12xnch8sv","pluginShipId":"shp_01m6jyczpnpp5c0vxh54c966cz","shipId":"` + shipID + `","settingsVersion":1,"oversightGraceSeconds":` + proofOversightGrace + `,"sets":[{"name":"claude-code-guard-proof","repository":"aeolus/guard","commit":"abcdef1234","file":"claude-code-guard-proof.yaml","floor":false,"rules":{"commands":{"deny":[{"command":"touch"}]},"tools":{"deny":["file-write","file-read","web","agent","mcp:guard_probe/check"]}}}]}`
 }
 
 // shipIDAlphabet is the alphabet of a ship id's characters after its first.
@@ -246,7 +249,8 @@ func proofEntry(shipID string, folder string) reconciler.Entry {
 	return reconciler.Entry{ShipID: shipID, SettingsVersion: 1, Harness: "claude-code", State: "running", Folder: folder, ShipFolder: filepath.Dir(folder)}
 }
 
-// keepProofShip crews the scratch ship in its folder, keeps its rules, and gives Claude Code a home that needs no onboarding.
+// keepProofShip crews the scratch ship in its folder, keeps its rules with the fleet reached now in its scratch home, so oversight is
+// reachable for the proof's run, and gives Claude Code a home that needs no onboarding.
 func keepProofShip(ctx context.Context, at paths.Paths, entry reconciler.Entry, configDir string) error {
 	for _, dir := range []string{entry.Folder, configDir, at.Home} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -259,6 +263,9 @@ func keepProofShip(ctx context.Context, at paths.Paths, entry reconciler.Entry, 
 	crewed := reconciler.Empty()
 	crewed.Entries[entry.ShipID] = entry
 	if err := (state.File{Path: at.State}).Save(crewed); err != nil {
+		return err
+	}
+	if err := (&state.FleetReachability{Path: at.FleetLastReached}).Record(time.Now()); err != nil {
 		return err
 	}
 	return (guardfile.Store{Guards: at.Guard}).Write(ctx, entry.ShipID, []byte(proofRules(entry.ShipID)))
