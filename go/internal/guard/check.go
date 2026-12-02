@@ -27,7 +27,13 @@ const summaryLength = 200
 // SetSource reads the rule sets kept for the session, each an entry of the
 // rules message's sets.
 type SetSource interface {
-	Sets(ctx context.Context) ([]json.RawMessage, error)
+	Sets(ctx context.Context) (RuleAssignment, error)
+}
+
+// RuleAssignment holds the kept rule sets and the fleet's oversight grace.
+type RuleAssignment struct {
+	Sets                  []json.RawMessage
+	OversightGraceSeconds int
 }
 
 // Links reads a symbolic link: its target, or false when path is no link
@@ -57,6 +63,8 @@ type Checker struct {
 	Refusals RefusalLog
 	Activity ActivityLog
 	Now      func() time.Time
+	// LastFleetAnswer reads when the trierarch last reached the fleet, or zero when unknown.
+	LastFleetAnswer func() time.Time
 	// Home is the session's home folder, for ~ in shell words.
 	Home string
 	// Tmp is the session's TMPDIR, for $TMPDIR in shell words; empty when it sets none.
@@ -203,11 +211,15 @@ func guarded[T any](ctx context.Context, step func() T) (T, string) {
 }
 
 func (c Checker) evaluate(ctx context.Context, read call) outcome {
-	raw, err := c.Sets.Sets(ctx)
+	assignment, err := c.Sets.Sets(ctx)
 	if err != nil {
 		return outcome{call: read, refusal: failed("rules unreadable")}
 	}
-	sets, err := decodeSets(raw)
+	if len(assignment.Sets) > 0 && assignment.OversightGraceSeconds > 0 &&
+		(c.LastFleetAnswer == nil || c.Now().Sub(c.LastFleetAnswer()) > time.Duration(assignment.OversightGraceSeconds)*time.Second) {
+		return outcome{call: read, refusal: mechanism("oversight unreachable")}
+	}
+	sets, err := decodeSets(assignment.Sets)
 	if err != nil {
 		return outcome{call: read, refusal: failed("rules unreadable")}
 	}

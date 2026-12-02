@@ -278,7 +278,10 @@ func aRealContainerSession(t *testing.T, sets string) *realContainerSession {
 		t.Fatal(err)
 	}
 	withClaudeGuardProof(t, at, containerProof)
-	rules := `{"fleetId":"flt_01m3tb1zgr5h2ffee12xnch8sv","pluginShipId":"shp_01m6jyczpnpp5c0vxh54c966cz","shipId":"` + shipID + `","settingsVersion":1,"sets":` + sets + `}`
+	if err := (&state.FleetReachability{Path: at.FleetLastReached}).Record(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	rules := `{"fleetId":"flt_01m3tb1zgr5h2ffee12xnch8sv","pluginShipId":"shp_01m6jyczpnpp5c0vxh54c966cz","shipId":"` + shipID + `","settingsVersion":1,"oversightGraceSeconds":300,"sets":` + sets + `}`
 	if err := (guardfile.Store{Guards: at.Guard}).Write(context.Background(), shipID, []byte(rules)); err != nil {
 		t.Fatal(err)
 	}

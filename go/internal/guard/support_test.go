@@ -26,7 +26,9 @@ type memorySets struct {
 	err  error
 }
 
-func (m memorySets) Sets(context.Context) ([]json.RawMessage, error) { return m.sets, m.err }
+func (m memorySets) Sets(context.Context) (RuleAssignment, error) {
+	return RuleAssignment{Sets: m.sets}, m.err
+}
 
 // memoryLinks is the file system's symbolic links, by absolute path.
 type memoryLinks map[string]string

@@ -29,6 +29,12 @@ func TestTheMinimumCoreVersionSupportsStageOversight(t *testing.T) {
 	}
 }
 
+func TestTheMinimumCoreVersionCarriesTheOversightGrace(t *testing.T) {
+	if slices.Compare(versionOf(MinimumCoreVersion), []int{0, 50, 0}) < 0 {
+		t.Fatalf("the rules message carries the oversight grace from core 0.50.0, got minimum %s", MinimumCoreVersion)
+	}
+}
+
 func TestTheMinimumCoreVersionAnswersTheOwnerRootAndKindAndTakesApprovals(t *testing.T) {
 	if slices.Compare(versionOf(MinimumCoreVersion), []int{0, 50, 0}) < 0 {
 		t.Fatalf("whoami ownerRoot and ownerKind and the approval field need core 0.50.0, got %s", MinimumCoreVersion)

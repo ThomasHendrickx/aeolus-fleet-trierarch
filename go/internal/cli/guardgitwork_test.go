@@ -10,7 +10,7 @@ import (
 )
 
 // readOnlyRules are delivered rules whose one set denies commit and discard-work.
-const readOnlyRules = `{"fleetId":"flt_01m3tb1zgr5h2ffee12xnch8sv","pluginShipId":"shp_01m6jyczpnpp5c0vxh54c966cz","shipId":"` + guardedShip + `","settingsVersion":3,"sets":[{"name":"read-only","repository":"fleet/rules","commit":"8d41e07aa1","file":"read-only.yaml","floor":false,"rules":{"git":{"deny":["commit","discard-work"]}}}]}`
+const readOnlyRules = `{"fleetId":"flt_01m3tb1zgr5h2ffee12xnch8sv","pluginShipId":"shp_01m6jyczpnpp5c0vxh54c966cz","shipId":"` + guardedShip + `","settingsVersion":3,"oversightGraceSeconds":30,"sets":[{"name":"read-only","repository":"fleet/rules","commit":"8d41e07aa1","file":"read-only.yaml","floor":false,"rules":{"git":{"deny":["commit","discard-work"]}}}]}`
 
 func TestDeliveredRulesThatDenyCommitAndDiscardWorkRefuseThem(t *testing.T) {
 	machine, at, folder := aGuardedShip(t, "")

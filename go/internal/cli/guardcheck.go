@@ -128,9 +128,10 @@ func (v hostView) checked(at paths.Paths, entry reconciler.Entry, workspaces []s
 	if v.harness == "codex" {
 		home := codexharness.HomeOf(v.home, v.codexHome)
 		protected := guard.CodexProtected(resolvedPath(home), guardFolder, configuration, workspaces...)
-		return v.home, append(protected, resolvedPath(at.Detected), resolvedPath(at.State)), guardfile.Links{}, v.harness
+		return v.home, append(protected, resolvedPath(at.Detected), resolvedPath(at.State), resolvedPath(at.FleetLastReached)), guardfile.Links{}, v.harness
 	}
-	return v.home, guard.ClaudeCodeProtected(resolvedPath(v.home), guardFolder, configuration, workspaces...), guardfile.Links{}, v.harness
+	protected := guard.ClaudeCodeProtected(resolvedPath(v.home), guardFolder, configuration, workspaces...)
+	return v.home, append(protected, resolvedPath(at.FleetLastReached)), guardfile.Links{}, v.harness
 }
 
 // containerView is a Claude Code session in a container: its workspace at its own path, its home the container's, and its links read
@@ -183,16 +184,17 @@ func checkCall(ctx context.Context, at paths.Paths, shipID string, now func() ti
 	workspaces := append([]string{view.path(shipFolder), view.path(entry.Folder)}, repositories...)
 	home, protected, links, harness := view.checked(at, entry, workspaces)
 	checker := guard.Checker{
-		Harness:   harness,
-		Sets:      guardfile.Sets{Store: guardfile.Store{Guards: at.Guard}, ShipID: shipID},
-		Links:     links,
-		Refusals:  refusals,
-		Activity:  guardfile.ToolCalls{Guards: at.Guard, ShipID: shipID},
-		Now:       now,
-		Home:      home,
-		Tmp:       os.Getenv("TMPDIR"),
-		Boundary:  guard.Boundary{ShipFolder: view.path(shipFolder), Repositories: repositories},
-		Protected: protected,
+		Harness:         harness,
+		Sets:            guardfile.Sets{Store: guardfile.Store{Guards: at.Guard}, ShipID: shipID},
+		Links:           links,
+		Refusals:        refusals,
+		Activity:        guardfile.ToolCalls{Guards: at.Guard, ShipID: shipID},
+		Now:             now,
+		LastFleetAnswer: (&state.FleetReachability{Path: at.FleetLastReached}).LastReached,
+		Home:            home,
+		Tmp:             os.Getenv("TMPDIR"),
+		Boundary:        guard.Boundary{ShipFolder: view.path(shipFolder), Repositories: repositories},
+		Protected:       protected,
 	}
 	return checker.Check(ctx, input)
 }

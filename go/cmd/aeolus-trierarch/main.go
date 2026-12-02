@@ -121,7 +121,16 @@ func main() {
 	environ := os.Environ()
 	// The timings are the production values unless the contract suite's test timing setting shortens them.
 	timed := timings.Of(environ)
-	capLog(paths.Of(home, "").Logs)
+	at := paths.Of(home, "")
+	capLog(at.Logs)
+	reachability := &state.FleetReachability{Path: at.FleetLastReached}
+	fleetClient := func(kept crew.File) fleet.Client {
+		return fleet.Client{URL: kept.FleetURL, CrewToken: kept.CrewToken, OnAnswer: func() {
+			if err := reachability.Record(time.Now()); err != nil {
+				logLine("Could not keep the last fleet answer: " + err.Error())
+			}
+		}}
+	}
 	machine := cli.Machine{
 		Environ:               environ,
 		HomeDirectory:         home,
@@ -166,12 +175,12 @@ func main() {
 		},
 		ContainerHost: func(modelToken string) container.Host { return container.Machine{ModelToken: modelToken} },
 		NewPass: func(at paths.Paths, kept crew.File, configuration config.Configuration) (func(ctx context.Context, isKeyCutOff bool) error, error) {
-			return newPass(at, kept, configuration, home, program, timed.FirstRestartDelay)
+			return newPass(at, kept, configuration, home, program, timed.FirstRestartDelay, fleetClient(kept))
 		},
 		PassEvery:     timed.PassInterval,
 		InitStableFor: timed.InitStability,
 		OwnShip: func(kept crew.File) receiving.Ship {
-			return fleet.Client{URL: kept.FleetURL, CrewToken: kept.CrewToken}
+			return fleetClient(kept)
 		},
 		Trusted: func(at paths.Paths, configuration config.Configuration) receiving.Keeper {
 			return trustedRepositories(at, configuration, home)
@@ -181,7 +190,7 @@ func main() {
 			return &guardrules.Keeper{Identity: identity, Store: guardfile.Store{Guards: at.Guard}}
 		},
 		McpFleet: func(kept crew.File) cli.McpFleet {
-			return fleet.Client{URL: kept.FleetURL, CrewToken: kept.CrewToken}
+			return fleetClient(kept)
 		},
 		Sessions: func(at paths.Paths) cli.Sessions {
 			// A configuration that cannot be read runs no session in a container.
@@ -629,9 +638,8 @@ func environment() map[string]string {
 }
 
 // newPass is one pass of the run loop with this machine's adapters: the fleet over /api/v1 with the trierarch's crew token, the harnesses the configuration offers, worktrees of the configured repositories, and the state file.
-func newPass(at paths.Paths, kept crew.File, configuration config.Configuration, home string, program string, firstRestartDelay time.Duration) (func(ctx context.Context, isKeyCutOff bool) error, error) {
+func newPass(at paths.Paths, kept crew.File, configuration config.Configuration, home string, program string, firstRestartDelay time.Duration, client fleet.Client) (func(ctx context.Context, isKeyCutOff bool) error, error) {
 	env := environment()
-	client := fleet.Client{URL: kept.FleetURL, CrewToken: kept.CrewToken}
 	pastaMissing, pastaErr := checkPastaAppArmor(container.Machine{}, runtime.GOOS, "/")
 	if pastaErr != nil {
 		logLine("Could not check the pasta AppArmor profile: " + pastaErr.Error())

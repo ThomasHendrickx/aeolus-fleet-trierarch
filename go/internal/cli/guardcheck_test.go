@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/guardfile"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/paths"
@@ -19,12 +20,14 @@ import (
 const guardedShip = "shp_01m6jyczpnpp5c0vxh54c966cy"
 
 // noPublishRules are the kept rules of the guarded ship: one set that denies npm publish.
-const noPublishRules = `{"fleetId":"flt_01m3tb1zgr5h2ffee12xnch8sv","pluginShipId":"shp_01m6jyczpnpp5c0vxh54c966cz","shipId":"` + guardedShip + `","settingsVersion":3,"sets":[{"name":"no-publish","repository":"fleet/rules","commit":"8d41e07aa1","file":"no-publish.yaml","floor":false,"rules":{"commands":{"deny":[{"command":"npm","args":["publish"]}]}}}]}`
+const noPublishRules = `{"fleetId":"flt_01m3tb1zgr5h2ffee12xnch8sv","pluginShipId":"shp_01m6jyczpnpp5c0vxh54c966cz","shipId":"` + guardedShip + `","settingsVersion":3,"oversightGraceSeconds":30,"sets":[{"name":"no-publish","repository":"fleet/rules","commit":"8d41e07aa1","file":"no-publish.yaml","floor":false,"rules":{"commands":{"deny":[{"command":"npm","args":["publish"]}]}}}]}`
 
 // aGuardedShip is a machine whose state crews the guarded ship in its ship's folder, with the rules given kept for it ("" keeps none).
 func aGuardedShip(t *testing.T, rules string) (Machine, paths.Paths, string) {
 	t.Helper()
 	machine, _, _ := aMain(t)
+	now := time.Now()
+	machine.Now = func() time.Time { return now }
 	// The home as its links resolve, as the guard names the paths it refuses (/tmp is a link on macOS).
 	home, err := filepath.EvalSymlinks(machine.HomeDirectory)
 	if err != nil {
@@ -40,6 +43,9 @@ func aGuardedShip(t *testing.T, rules string) (Machine, paths.Paths, string) {
 	crewed := reconciler.Empty()
 	crewed.Entries[guardedShip] = reconciler.Entry{ShipID: guardedShip, SettingsVersion: 3, Harness: "claude-code", State: "running", Folder: folder, ShipFolder: shipFolder}
 	if err := (state.File{Path: at.State}).Save(crewed); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(at.FleetLastReached, []byte(machine.Now().Format(time.RFC3339Nano)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if rules != "" {

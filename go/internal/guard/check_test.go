@@ -85,7 +85,7 @@ func TestTheGuardFailsClosed(t *testing.T) {
 // panickingSets stands for a check that breaks while it runs.
 type panickingSets struct{}
 
-func (panickingSets) Sets(context.Context) ([]json.RawMessage, error) { panic("broken") }
+func (panickingSets) Sets(context.Context) (RuleAssignment, error) { panic("broken") }
 
 func TestTheGuardFailsClosedOnAPanic(t *testing.T) {
 	checker, _ := aChecker()
@@ -97,9 +97,9 @@ func TestTheGuardFailsClosedOnAPanic(t *testing.T) {
 // blockingSets never answers until released.
 type blockingSets struct{ release chan struct{} }
 
-func (b blockingSets) Sets(context.Context) ([]json.RawMessage, error) {
+func (b blockingSets) Sets(context.Context) (RuleAssignment, error) {
 	<-b.release
-	return nil, nil
+	return RuleAssignment{}, nil
 }
 
 func TestTheGuardRefusesAtItsOwnDeadline(t *testing.T) {

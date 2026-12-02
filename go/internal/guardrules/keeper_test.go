@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -138,5 +139,16 @@ func TestConcurrentDeliveriesNeverReplaceNewerRulesWithOlderRules(t *testing.T) 
 	got, ok, err := keeper.Current(context.Background(), shipID)
 	if err != nil || !ok || got.SettingsVersion != 20 {
 		t.Fatalf("Current(concurrent deliveries) = %+v, %v, %v, want version 20", got, ok, err)
+	}
+}
+
+func TestOversightGraceIsKeptWithTheRules(t *testing.T) {
+	store := &memoryRules{}
+	payload := anAssignment(3)
+	if outcome, err := aKeeper(store).Accept(context.Background(), pluginID, payload); err != nil || outcome != Applied {
+		t.Fatalf("accept rules with a grace period = %v, %v, want applied", outcome, err)
+	}
+	if !strings.Contains(string(store.files[shipID]), `"oversightGraceSeconds":30`) {
+		t.Fatalf("saved rules = %s, want the grace period", store.files[shipID])
 	}
 }

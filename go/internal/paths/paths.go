@@ -68,6 +68,8 @@ type Paths struct {
 	// Worktrees is the worktree root of the ships crewed before the ship folders, `<repository>/<ship>` under it.
 	Worktrees string
 	State     string
+	// FleetLastReached holds when the trierarch last received an answer from the fleet.
+	FleetLastReached string
 	// Sessions holds a folder per ship with its hold's files, its tokens among them: never in the ship's folder.
 	Sessions string
 	// Sockets holds a folder with its fleet socket per ship crewed before the ship folders.
@@ -120,6 +122,7 @@ func Of(homeDirectory string, config string) Paths {
 		ModelToken:   filepath.Join(home, "model-token"),
 		Homes:        filepath.Join(home, "homes"),
 
+		FleetLastReached:    filepath.Join(home, "fleet-last-reached"),
 		TrustedRepositories: filepath.Join(home, "trusted-repositories.json"),
 		McpConfiguration:    filepath.Join(home, "mcp-configuration.json"),
 		Superseded: []string{

@@ -3,14 +3,14 @@ import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSyn
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 
-import type { ShipId } from '@aeolus-fleet/common';
+import { TRIERARCH_GUARD_RULES_CONTENT_TYPE, trierarchGuardRulesMessageSchema, type ShipId } from '@aeolus-fleet/common';
 import { unwrap } from '@aeolus-fleet/core/testing';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import { z } from 'zod';
 
 import { stopProcess } from '../scripts/support/test-process.js';
 import { aCrewingMachine, isRunning, listedEntryOf, REPOSITORY, sessionOf } from './support/crewing.js';
-import { aFleet, type Fleet } from './support/fleet.js';
+import { aFleet, OVERSIGHT_GRACE_SECONDS, type Fleet } from './support/fleet.js';
 import { aMachine, CLAUDE_CODE_VERSION, type Machine } from './support/machine.js';
 
 // Sessions in containers (decision 0039; docs/trierarch.md, "Session runtime"): run checks the runtime and refuses one that cannot hold a session to its ship; each session then runs in a container of its own, run by its hold, with its ship's own home.
@@ -199,11 +199,11 @@ describe('a session in a container', () => {
         settings: { harness: 'claude-code', workspace: { kind: 'repositories', main: { repository: REPOSITORY }, subRepositories: [] }, options: {} },
       }));
       await fleet.sendToTrierarchAs(fleet.pluginShip, {
-        contentType: 'application/vnd.aeolus.trierarch.guard-rules+json',
-        payload: JSON.stringify({
-          fleetId: fleet.argo.fleetId, pluginShipId: fleet.pluginShip, shipId: scout, settingsVersion,
+        contentType: TRIERARCH_GUARD_RULES_CONTENT_TYPE,
+        payload: JSON.stringify(trierarchGuardRulesMessageSchema.parse({
+          fleetId: fleet.argo.fleetId, pluginShipId: fleet.pluginShip, shipId: scout, settingsVersion, oversightGraceSeconds: OVERSIGHT_GRACE_SECONDS,
           sets: [{ ...at.guard, file: 'no-touch.yaml', rules: { commands: { deny: [{ command: 'touch' }] } } }],
-        }),
+        })),
       });
       unwrap(await fleet.useCases.assignCrew(fleet.argo, { shipId: scout, trierarchShipId: fleet.trierarchShip.shipId, settingsVersion }));
     }

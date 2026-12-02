@@ -87,7 +87,13 @@ func (c Client) watch(parent context.Context, look func(context.Context) error) 
 		if err := json.NewDecoder(response.Body).Decode(&refusal); err != nil {
 			return false, fmt.Errorf("open wake stream: HTTP %d", response.StatusCode)
 		}
+		if c.OnAnswer != nil && refusal.Code != "" {
+			c.OnAnswer()
+		}
 		return false, &refusal
+	}
+	if c.OnAnswer != nil && strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
+		c.OnAnswer()
 	}
 	lines := make(chan string)
 	readDone := make(chan struct{})
