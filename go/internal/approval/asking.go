@@ -259,12 +259,17 @@ func (a *Approvals) take(ctx context.Context, ship Ship, reply Reply) bool {
 		return false
 	}
 	at := slices.IndexFunc(state.Requests, func(open Request) bool {
-		return open.MessageID != "" && open.QuestionID == given.QuestionID && open.MessageID == reply.InReplyTo
+		return open.MessageID != "" && open.MessageID == reply.InReplyTo
 	})
 	if at < 0 {
 		return a.finish(ctx, ship, reply, false)
 	}
 	request := state.Requests[at]
+	if request.QuestionID != given.QuestionID {
+		// It replies to the request's question message but names another question (approval path 4.1, check 1).
+		a.notCounted(ship, request, reply, CheckQuestion)
+		return a.finish(ctx, ship, reply, false)
+	}
 	owner, err := a.readRoot(ctx, ship.ID)
 	if err != nil {
 		a.Log(fmt.Sprintf("%s (%s): an answer waits until whoami answers: %v", ship.Name, ship.ID, err))
