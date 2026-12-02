@@ -59,6 +59,10 @@ type aFleet struct {
 	// clears are the pending clear requests; cannotReadClears makes their read fail.
 	clears           []reconciler.ClearRequest
 	cannotReadClears error
+	// confirmedReports are the release reports of each confirmation the fleet took, in order; refuseReport refuses a confirmation
+	// by the report it carries, before the fleet takes it.
+	confirmedReports []*reconciler.ReleaseReport
+	refuseReport     func(report *reconciler.ReleaseReport) error
 }
 
 func (f *aFleet) PendingClears() ([]reconciler.ClearRequest, error) {
@@ -115,8 +119,17 @@ func (f *aFleet) RegisterShip(shipID string, secret string, harness string) (str
 	return "aeolus_ct_v1_scout", f.call(fmt.Sprintf("register %s %s %s", shipID, secret, harness))
 }
 func (f *aFleet) Release(shipID string) error { return f.call("release " + shipID) }
-func (f *aFleet) ConfirmRelease(shipID string, _ *reconciler.ReleaseReport) error {
-	return f.call("confirm " + shipID)
+func (f *aFleet) ConfirmRelease(shipID string, report *reconciler.ReleaseReport) error {
+	if f.refuseReport != nil {
+		if err := f.refuseReport(report); err != nil {
+			return err
+		}
+	}
+	if err := f.call("confirm " + shipID); err != nil {
+		return err
+	}
+	f.confirmedReports = append(f.confirmedReports, report)
+	return nil
 }
 func (f *aFleet) WriteStatus(shipID string, status string, attempt int, startedAt string) error {
 	return f.call(fmt.Sprintf("status %s %s %d %s", shipID, status, attempt, startedAt))
@@ -318,6 +331,10 @@ func (h *aHarness) NotOfferedReason() string { return h.notOffered }
 // aWorkspace makes each worktree as a folder that holds what the test puts in it.
 type aWorkspace struct {
 	made map[string]bool
+	// releaseReport is what listing a released worktree answers, a clean worktree when nil; listedAfterRemovals is how many
+	// removals were made before each listing.
+	releaseReport       *reconciler.ReleaseReport
+	listedAfterRemovals []int
 	// under are folders under the root besides the workspaces made, as a ship's folder holding its socket.
 	under []string
 	// gone are the ships' folders removed by hand.
@@ -371,8 +388,11 @@ func (w *aWorkspace) FoldersUnderRoot() ([]string, error) {
 }
 
 func (w *aWorkspace) ReleaseReport(_ context.Context, _ reconciler.Entry) reconciler.ReleaseReport {
-	repositories := []reconciler.ReleasedRepository{}
-	return reconciler.ReleaseReport{State: "listed", Repositories: repositories}
+	w.listedAfterRemovals = append(w.listedAfterRemovals, len(w.removed))
+	if w.releaseReport != nil {
+		return *w.releaseReport
+	}
+	return reconciler.ReleaseReport{State: "listed", Repositories: []reconciler.ReleasedRepository{}}
 }
 
 func (w *aWorkspace) RemoveWorktree(folder string) error {
@@ -483,8 +503,9 @@ type aStore struct {
 	// unreadableAfter is how many loads succeed before the state file is unreadable; 0 keeps it readable.
 	unreadableAfter int
 	loads           int
-	// isUnwritable fails every save while it holds.
+	// isUnwritable fails every save while it holds; refuseSave fails each save of a state it refuses.
 	isUnwritable bool
+	refuseSave   func(state reconciler.State) error
 }
 
 func (s *aStore) Load() (reconciler.State, error) {
@@ -497,6 +518,11 @@ func (s *aStore) Load() (reconciler.State, error) {
 func (s *aStore) Save(state reconciler.State) error {
 	if s.isUnwritable {
 		return errors.New("the state file cannot be written")
+	}
+	if s.refuseSave != nil {
+		if err := s.refuseSave(state); err != nil {
+			return err
+		}
 	}
 	s.state, s.saves = state, s.saves+1
 	return nil
