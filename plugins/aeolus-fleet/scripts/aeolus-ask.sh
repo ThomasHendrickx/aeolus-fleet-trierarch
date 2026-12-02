@@ -7,7 +7,7 @@
 # owner whoami names for a question the folder did not ask. Sends through
 # aeolus-fleet.sh, which adds the crew token, and prints what it prints.
 #
-#   aeolus-ask.sh ask <question> [--model <model>]
+#   aeolus-ask.sh ask [--id <uuid>] [--approval <JSON object>] <question> [--model <model>]
 #   aeolus-ask.sh withdraw <questionId> [--model <model>]
 #   aeolus-ask.sh replace <questionId> <question> [--model <model>]
 #   aeolus-ask.sh pass <questionId> [--model <model>]
@@ -25,7 +25,10 @@
 #               --pick <option number> <why>
 #
 # A question gets a new uuid; the script says it, to withdraw or replace the
-# question by. The answer arrives as a reply to the question's message.
+# question by. The answer arrives as a reply to the question's message. The
+# trierarch asks an approval request (approval path 4.1) under its own uuid,
+# --id, so a retry is the same question with the same key, and with its
+# approval field, --approval.
 #
 # Exit codes: 2 when the input is not a question, else those of aeolus-fleet.sh.
 set -uo pipefail
@@ -36,7 +39,7 @@ REPLACEMENT_CONTENT_TYPE='application/vnd.aeolus.question-replacement+json'
 
 usage() {
   [ -n "${1:-}" ] && echo "aeolus: $1" >&2
-  echo "usage: aeolus-ask.sh ask [--selector <ship selector JSON>] --title <title> [--context <context>] --option <label> <detail>... --pick <option number> <why> [--model <model>]" >&2
+  echo "usage: aeolus-ask.sh ask [--id <uuid>] [--approval <JSON object>] [--selector <ship selector JSON>] --title <title> [--context <context>] --option <label> <detail>... --pick <option number> <why> [--model <model>]" >&2
   echo "       aeolus-ask.sh withdraw <questionId> [--model <model>]" >&2
   echo "       aeolus-ask.sh replace <questionId> --title <title> ... (as ask)" >&2
   echo "       aeolus-ask.sh pass <questionId> [--model <model>]" >&2
@@ -60,6 +63,33 @@ new_uuid() {
 
 is_uuid() {
   printf '%s' "$1" | grep -Eqx '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+}
+
+# Whether the text is one JSON object and nothing after it, checked with the
+# plugin's standard shell tools before it goes into a question as it is.
+is_json_object() {
+  printf '%s\n' "$1" | LC_ALL=C awk '
+    { text = text (NR > 1 ? "\n" : "") $0 }
+    END {
+      n = length(text); depth = 0; inString = 0; started = 0
+      for (at = 1; at <= n; at++) {
+        c = substr(text, at, 1)
+        if (inString) {
+          if (c == "\\") { at++; continue }
+          if (c == "\"") inString = 0
+          continue
+        }
+        if (c ~ /[ \t\r\n]/) continue
+        if (depth == 0 && started) exit 1
+        if (!started && c != "{") exit 1
+        started = 1
+        if (c == "\"") inString = 1
+        else if (c == "{" || c == "[") depth++
+        else if (c == "}" || c == "]") depth--
+        if (depth < 0) exit 1
+      }
+      if (!started || depth != 0 || inString) exit 1
+    }'
 }
 
 # A selector for ask is a JSON object naming one ship. Parse its string
@@ -131,12 +161,16 @@ context=""
 options=()
 pick=""
 why=""
+given_id=""
+approval=""
 
 # Reads the question's flags and --model; sets question, as JSON, and id.
 read_question() {
   local keys=0 label detail
   while [ "$#" -gt 0 ]; do
     case "$1" in
+      --id) [ "$#" -ge 2 ] && is_uuid "$2" || usage "--id takes the question's uuid"; given_id="$(printf '%s' "$2" | tr 'A-F' 'a-f')"; shift 2 ;;
+      --approval) [ "$#" -ge 2 ] && is_json_object "$2" || usage "--approval takes one JSON object"; approval="$(printf '%s' "$2" | tr '\n\r' '  ')"; shift 2 ;;
       --selector) [ "$#" -ge 2 ] || usage "--selector takes a ship selector"; selector_input="$2"; selector_set=1; selector="$(printf '%s' "$2" | tr '\n\r' '  ')"; shift 2 ;;
       --title) [ "$#" -ge 2 ] || usage "--title takes the title"; title="$2"; shift 2 ;;
       --context-stdin) context="$(cat; printf x)"; context="${context%x}"; shift ;;
@@ -158,10 +192,10 @@ read_question() {
   [ "$keys" -gt 0 ] || usage "a question has at least one option"
   printf '%s' "$pick" | grep -Eqx '[1-9][0-9]*' && [ "$pick" -le "$keys" ] || usage "the pick names one of the options, by its number"
   [ -n "$why" ] || usage "the pick says why"
-  id="$(new_uuid)"
+  id="${given_id:-$(new_uuid)}"
   local joined
   joined="$(IFS=,; printf '%s' "${options[*]}")"
-  question="{\"id\":\"${id}\",\"title\":\"$(json "$title")\",\"context\":\"$(json "$context")\",\"options\":[${joined}],\"pick\":{\"option\":${pick},\"why\":\"$(json "$why")\"}}"
+  question="{\"id\":\"${id}\",\"title\":\"$(json "$title")\",\"context\":\"$(json "$context")\",\"options\":[${joined}],\"pick\":{\"option\":${pick},\"why\":\"$(json "$why")\"}${approval:+,\"approval\":${approval}}}"
 }
 
 read_model() {
@@ -635,6 +669,8 @@ case "$command" in
     # Keep the recipient and expose the uuid before sending: a lost response
     # must still let the permission tool withdraw what may have reached it.
     keep_asked "$id" "$selector"
+    # An approval request's answer waits for the trierarch to count it.
+    [ -z "$approval" ] || aeolus_approval_question_keep "$id"
     echo "aeolus: question ${id}"
     input="${question%\}},\"selector\":${selector},\"idempotencyKey\":\"question-${id}\"${model:+,\"model\":\"$(json "$model")\"}}"
     output="$(printf '%s' "$input" | "$(dirname "$0")/aeolus-fleet.sh" ask -)"
@@ -651,6 +687,7 @@ case "$command" in
     read_model "$@"
     read_asked "$questionId"
     send_to "$asked" "$WITHDRAWAL_CONTENT_TYPE" "{\"questionId\":\"${questionId}\"}" "question-withdrawal-${questionId}"
+    aeolus_approval_question_forget "$questionId"
     echo "aeolus: withdrew question ${questionId} (message ${sent})"
     ;;
   replace)
@@ -659,6 +696,7 @@ case "$command" in
     shift
     read_question "$@"
     [ -z "$selector" ] || usage "--selector applies only to ask"
+    [ -z "$given_id" ] && [ -z "$approval" ] || usage "--id and --approval apply only to ask"
     read_asked "$questionId"
     send_to "$asked" "$REPLACEMENT_CONTENT_TYPE" "{\"questionId\":\"${questionId}\",\"question\":${question}}" "question-replacement-${id}"
     keep_asked "$id" "$asked"

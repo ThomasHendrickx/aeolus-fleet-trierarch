@@ -343,11 +343,11 @@ type Pass struct {
 	Paths paths.Paths
 	// Seen keeps the last successful pass on the machine.
 	Seen SeenStore
-	// EndPermissions finishes a stopped ship's withdrawals before its identity or lease ends.
-	EndPermissions func(string)
-	Fleet          Fleet
-	Sessions       Sessions
-	Harnesses      map[string]Harness
+	// Approvals are each ship's approvals: asked and answered each pass, ended with its request; none asks none.
+	Approvals Approvals
+	Fleet     Fleet
+	Sessions  Sessions
+	Harnesses map[string]Harness
 	// GuardRules are the guard rules kept for each ship, which a guarded session starts only with.
 	GuardRules GuardRules
 	// GuardStatuses read each guarded session's guard; GuardReports report it.
@@ -490,6 +490,8 @@ func (p Pass) Run(ctx context.Context) error {
 		return err
 	}
 	state = p.reportUsageLimits(state)
+	// Answers are taken out of the plugin's store before any hand-over of this pass.
+	p.askApprovals(ctx, state)
 	snapshot := seen.Snapshot{Ships: map[string]seen.Ship{}}
 	next, actions, err := p.reconcile(ctx, state, &snapshot)
 	if err != nil {
@@ -526,7 +528,10 @@ func (p Pass) Run(ctx context.Context) error {
 	}
 	p.tidyRepositories()
 	p.emptyTrash()
-	p.writeActivities(ctx, next, p.reportGuards(ctx, next))
+	p.tellApprovals(next)
+	refusals := p.reportGuards(ctx, next)
+	next = p.reportApprovals(ctx, next)
+	p.writeActivities(ctx, next, refusals)
 	if p.Seen != nil {
 		snapshot.PassAt = p.Now().UTC().Format(isoMillis)
 		if err := p.Seen.Save(snapshot); err != nil {
@@ -834,6 +839,7 @@ func (p Pass) carryOut(ctx context.Context, state reconciler.State, action recon
 		if err := p.stop(action.ShipID); err != nil {
 			return state, err
 		}
+		p.forgetApprovals(ctx, *action.Entry)
 		if err := p.endWorkspace(*action.Entry); err != nil {
 			return state, err
 		}
@@ -924,6 +930,7 @@ func (p Pass) crew(ctx context.Context, state reconciler.State, entry reconciler
 		if err := p.stop(entry.ShipID); err != nil {
 			return state, err
 		}
+		p.forgetApprovals(ctx, entry)
 		if err := p.deleteIdentity(entry); err != nil {
 			return state, err
 		}
@@ -940,7 +947,7 @@ func (p Pass) crew(ctx context.Context, state reconciler.State, entry reconciler
 	isUnderItsLease := ship.Status == "crewed" && entry.CrewToken != ""
 	if entry.IsReleasedElsewhere {
 		var err error
-		if state, entry, err = p.freshAfterReleaseElsewhere(state, entry); err != nil {
+		if state, entry, err = p.freshAfterReleaseElsewhere(ctx, state, entry); err != nil {
 			return state, err
 		}
 	}
@@ -996,6 +1003,7 @@ func (p Pass) crew(ctx context.Context, state reconciler.State, entry reconciler
 	if err := harness.WriteIdentity(entry, identity, crewToken); err != nil {
 		return state, err
 	}
+	p.readOwnerRoot(ctx, entry)
 	launchID := p.NewLaunchID()
 	starting := entry
 	starting.Login = login
@@ -1019,11 +1027,13 @@ func (p Pass) registered(entry reconciler.Entry) (string, error) {
 	return p.Fleet.RegisterShip(entry.ShipID, secret, entry.Harness)
 }
 
-// freshAfterReleaseElsewhere removes the workspace of a ship released elsewhere before it is crewed again in a fresh one (row 11, #475). Its session stops first, as a release's does, so nothing reads the worktree while a session works in it, whatever the pass's stop did. The entry is saved without its mark only once that is done, so a failed stop or removal is tried again on the next pass.
-func (p Pass) freshAfterReleaseElsewhere(state reconciler.State, entry reconciler.Entry) (reconciler.State, reconciler.Entry, error) {
+// freshAfterReleaseElsewhere forgets the approvals and removes the workspace of a ship released elsewhere before it is crewed again in a fresh one (row 11, #475). Its session stops first, as a release's does, so nothing reads the worktree while a session works in it, whatever the pass's stop did. The entry is saved without its mark only once that is done, so a failed stop or removal is tried again on the next pass.
+func (p Pass) freshAfterReleaseElsewhere(ctx context.Context, state reconciler.State, entry reconciler.Entry) (reconciler.State, reconciler.Entry, error) {
 	if err := p.stop(entry.ShipID); err != nil {
 		return state, entry, err
 	}
+	// Its lease ended elsewhere: no grant or open request of it survives into the new crew.
+	p.forgetApprovals(ctx, entry)
 	if err := p.endWorkspace(entry); err != nil {
 		return state, entry, err
 	}
@@ -1132,6 +1142,9 @@ func (p Pass) release(ctx context.Context, state reconciler.State, entry reconci
 	if err := p.stop(entry.ShipID); err != nil {
 		return state, err
 	}
+	if err := p.endApprovals(ctx, entry); err != nil {
+		return state, err
+	}
 	ship, err := p.Fleet.Ship(entry.ShipID)
 	if err != nil {
 		return state, err
@@ -1176,6 +1189,9 @@ func (p Pass) release(ctx context.Context, state reconciler.State, entry reconci
 func (p Pass) giveBack(state reconciler.State, shipID string, settingsVersion int, reason string, entry *reconciler.Entry) (reconciler.State, error) {
 	if entry != nil {
 		if err := p.stop(shipID); err != nil {
+			return state, err
+		}
+		if err := p.endApprovals(context.Background(), *entry); err != nil {
 			return state, err
 		}
 	}
@@ -1703,11 +1719,5 @@ func fleetTime(text string) string {
 }
 
 func (p Pass) stop(ship string) error {
-	if err := p.Sessions.Stop(ship); err != nil {
-		return err
-	}
-	if p.EndPermissions != nil {
-		p.EndPermissions(ship)
-	}
-	return nil
+	return p.Sessions.Stop(ship)
 }

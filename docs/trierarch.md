@@ -533,7 +533,11 @@ bypassPermissions`, including the equals form. The permission tool is hidden
 from the model. The MCP proxy runs for Claude Code even without an API key or
 remote MCP servers; `aeolus-permissions` is reserved for this tool.
 
-The trierarch asks a person owner for permission; for an argo-owned ship, it
-denies the action without asking. No question waits in a terminal. See the
-[architecture](architecture.md#claude-code-permission-tool) for the permission
-flow, including its limits and failure cases.
+The permission tool answers each call at once with the trierarch's approval
+check: a grant the ship's owner gave for that exact call allows; otherwise the
+call is denied, and the owner is asked through the fleet, any owner kind, with
+no ship whose owner chain has no person at its root asked at all. The session
+is told the owner's answer in one line, waking it when idle, and retries the
+exact action after a yes. No question waits in a terminal and no call is held.
+See the [architecture](architecture.md#approval-check) for the check, the
+asking and their failure cases.

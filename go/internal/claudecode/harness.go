@@ -12,12 +12,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/approval"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/config"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/eventlog"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/hold"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/mcpproxy"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/paths"
-	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/permissions"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/plugin"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/prompt"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/proxytoken"
@@ -420,6 +420,16 @@ func (h Harness) HandOver(entry reconciler.Entry) (bool, error) {
 	return true, h.Runtime.Send(entry.ShipID, UserLine(prompt.Wake(line)))
 }
 
+// Tell types one line of the trierarch's own into the idle session as a wake, such as an approval's outcome (approval path 4.7), through
+// the plugin, which marks its turn busy; false while the turn is not idle.
+func (h Harness) Tell(entry reconciler.Entry, line string) (bool, error) {
+	told, ok := h.pluginOf(entry).TellLine(entry.Folder, line)
+	if !ok {
+		return false, nil
+	}
+	return true, h.Runtime.Send(entry.ShipID, UserLine(prompt.Wake(told)))
+}
+
 // ForceOver hands a forced message over (decision 0040), its busy turn stopped first; false when nothing is handed.
 func (h Harness) ForceOver(entry reconciler.Entry, isTurnBusy bool) (bool, error) {
 	line, ok := h.pluginOf(entry).ForceOverLine(entry.Folder)
@@ -442,9 +452,9 @@ func (h Harness) NotOfferedReason() string { return "" }
 // MarksLaunches is whether the aeolus-fleet plugin keeps launch markers (#490).
 func (h Harness) MarksLaunches() (bool, error) { return h.Plugin.MarksLaunches() }
 
-// PermissionSession locates the plugin identity this entry's session uses and
+// ApprovalSession locates the plugin identity this entry's session uses and
 // states the configured launch model, without reading its conversation.
-func (h Harness) PermissionSession(entry reconciler.Entry) permissions.QuestionSession {
+func (h Harness) ApprovalSession(entry reconciler.Entry) approval.Session {
 	model := "default"
 	flags := h.Settings().EffectiveFlags(entry.Options)
 	for index, flag := range flags {
@@ -455,5 +465,5 @@ func (h Harness) PermissionSession(entry reconciler.Entry) permissions.QuestionS
 			model = value
 		}
 	}
-	return permissions.QuestionSession{Plugin: h.pluginOf(entry), Folder: entry.Folder, Name: entry.ShipName, Model: model}
+	return approval.Session{Scripts: h.pluginOf(entry), Folder: entry.Folder, Model: model}
 }

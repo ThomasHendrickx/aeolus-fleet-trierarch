@@ -189,7 +189,7 @@ func Main(words []string, version string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	proxy := Proxy{Sessions: sessions, Keys: keys.Files{Folder: keysFolder}, States: keys.States{Keys: keysFolder, File: files.KeyStates}, Version: version, Now: time.Now, MCP: mcpproxy.Proxy{Sessions: sessions, PermissionCalls: mcpproxy.NewPermissionCalls(), PermissionWait: func(ctx context.Context, ship, token string, request permissions.Request) permissions.Decision {
+	proxy := Proxy{Sessions: sessions, Keys: keys.Files{Folder: keysFolder}, States: keys.States{Keys: keysFolder, File: files.KeyStates}, Version: version, Now: time.Now, MCP: mcpproxy.Proxy{Sessions: sessions, Permission: func(ctx context.Context, ship, token string, request permissions.Request) permissions.Decision {
 		return (permissions.Client{Socket: filepath.Join(folder, permissions.Socket), Token: token}).Ask(ctx, ship, request)
 	}, Configuration: func() (mcpconfiguration.Configuration, bool) {
 		// Read at each request: the trierarch applies the configuration as it arrives.
