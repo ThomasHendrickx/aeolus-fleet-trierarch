@@ -64,7 +64,7 @@ func TestTheCrewStatusShowsTheOpenCountAndTheRecentOutcomes(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := json.Marshal(status)
-	want := `{"open":1,"recent":[{"at":"2026-12-01T09:00:00.000Z","action":"Run ` + "`npm publish`" + `","trigger":{"kind":"harness-permission"},"outcome":"allowed-session","decidedBy":{"kind":"person"},"chain":["build-7"]}]}`
+	want := `{"open":1,"recent":[{"at":"2026-12-01T09:00:00.000Z","action":"Run ` + "`npm publish`" + `","trigger":{"kind":"harness-permission"},"outcome":"allowed-session","decidedBy":{"kind":"person"},"chain":["build-7"]}],"problems":[]}`
 	if string(got) != want {
 		t.Fatalf("status = %s, want %s", got, want)
 	}

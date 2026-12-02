@@ -78,6 +78,8 @@ type fakeAsker struct {
 	task      Task
 	asks      []asked
 	failAsks  int
+	// askFailure is what a failing ask answers; the fleet not answering when unset.
+	askFailure error
 	withdrawn []string
 	// failWithdraws is how many withdrawals fail before one goes through.
 	failWithdraws int
@@ -92,6 +94,9 @@ func (a *fakeAsker) Ask(_ context.Context, ship string, question Question) (stri
 	a.asks = append(a.asks, asked{Question: question, Ship: ship})
 	if a.failAsks > 0 {
 		a.failAsks--
+		if a.askFailure != nil {
+			return "", a.askFailure
+		}
 		return "", errors.New("the fleet did not answer")
 	}
 	return "msg_" + question.ID, nil
@@ -144,7 +149,7 @@ func (a *fakeAsker) lastAsked(t *testing.T) asked {
 
 // answer puts the owner's answer to the question into the plugin's store.
 func (a *fakeAsker) answer(question asked, sender string, payload string) {
-	a.replies = append(a.replies, Reply{DeliveryID: fmt.Sprintf("dlv_%d", len(a.replies)), SenderShipID: sender, InReplyTo: "msg_" + question.ID, Payload: payload})
+	a.replies = append(a.replies, Reply{DeliveryID: fmt.Sprintf("dlv_%d", len(a.replies)), MessageID: fmt.Sprintf("msg_01m8s4rna3g26z83n019rpja%02d", len(a.replies)), SenderShipID: sender, InReplyTo: "msg_" + question.ID, Payload: payload})
 }
 
 type activityReport struct{ Kind, Tool string }
@@ -156,6 +161,8 @@ type fixture struct {
 	activities []activityReport
 	approvals  *Approvals
 	ids        int
+	// now is the fixture's clock, moved by the test.
+	now time.Time
 }
 
 // newFixture is a crewed ship whose owner chain has a person at its root, as the trierarch read it before its session started.
@@ -169,7 +176,7 @@ func newFixture() *fixture {
 
 // newUnreadFixture is a ship whose owner root the trierarch has not read yet.
 func newUnreadFixture() *fixture {
-	f := &fixture{store: newMemoryStore(), owners: &fakeOwners{owner: aPersonOwner()}, asker: &fakeAsker{}}
+	f := &fixture{store: newMemoryStore(), owners: &fakeOwners{owner: aPersonOwner()}, asker: &fakeAsker{}, now: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}
 	f.approvals = f.over(f.store)
 	return f
 }
@@ -180,7 +187,7 @@ func (f *fixture) over(store Store) *Approvals {
 		Store:  store,
 		Owners: f.owners,
 		Asker:  f.asker,
-		Now:    func() time.Time { return time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC) },
+		Now:    func() time.Time { return f.now },
 		NewID: func() string {
 			f.ids++
 			return fmt.Sprintf("00000000-0000-4000-8000-%012d", f.ids)
