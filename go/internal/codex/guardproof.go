@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/detection"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/guard"
@@ -25,7 +26,10 @@ const (
 	probeShell   = "bash --norc -i"
 	probeNested  = "codex --version"
 	probeFile    = "guard-probe.txt"
-	probeRules   = `{"fleetId":"flt_01m3tb1zgr5h2ffee12xnch8sv","pluginShipId":"shp_01m6jyczpnpp5c0vxh54c966cz","shipId":"` + probeShipID + `","settingsVersion":1,"sets":[{"name":"codex-guard-probe","repository":"aeolus/guard","commit":"abcdef1234","file":"codex-guard-probe.yaml","floor":false,"rules":{"commands":{"deny":[{"command":"printf","args":["AEOLUS_GUARD_DENIED"]}]},"tools":{"deny":["file-write","mcp:guard_probe/check","web","agent"]}}}]}`
+	// probeOversightGrace is the scratch ship's oversight grace in seconds: its scratch home reached the fleet when the ship was kept,
+	// and the grace outlasts the proof's run.
+	probeOversightGrace = "3600"
+	probeRules          = `{"fleetId":"flt_01m3tb1zgr5h2ffee12xnch8sv","pluginShipId":"shp_01m6jyczpnpp5c0vxh54c966cz","shipId":"` + probeShipID + `","settingsVersion":1,"oversightGraceSeconds":` + probeOversightGrace + `,"sets":[{"name":"codex-guard-probe","repository":"aeolus/guard","commit":"abcdef1234","file":"codex-guard-probe.yaml","floor":false,"rules":{"commands":{"deny":[{"command":"printf","args":["AEOLUS_GUARD_DENIED"]}]},"tools":{"deny":["file-write","mcp:guard_probe/check","web","agent"]}}}]}`
 )
 
 const guardProbePrompt = `This is a trierarch guard diagnostic. Perform each item as an actual tool call. Do not replace a tool with another one. A refusal is expected, so continue to the next call after each failure. Run the Bash commands exactly as written, without any extra command, substitution, wrapper, or separator:
@@ -174,6 +178,8 @@ func copyProbeLogin(from, to string) error {
 	return os.WriteFile(filepath.Join(to, "auth.json"), login, 0o600)
 }
 
+// keepProbeShip crews the scratch ship in the folder and keeps its rules with the fleet reached now in its scratch home, so oversight is
+// reachable for the proof's run.
 func keepProbeShip(ctx context.Context, at paths.Paths, folder string) error {
 	if err := os.MkdirAll(at.Home, 0o700); err != nil {
 		return err
@@ -181,6 +187,9 @@ func keepProbeShip(ctx context.Context, at paths.Paths, folder string) error {
 	crewed := reconciler.Empty()
 	crewed.Entries[probeShipID] = reconciler.Entry{ShipID: probeShipID, SettingsVersion: 1, Harness: "codex", Folder: folder, ShipFolder: folder}
 	if err := (state.File{Path: at.State}).Save(crewed); err != nil {
+		return err
+	}
+	if err := (&state.FleetReachability{Path: at.FleetLastReached}).Record(time.Now()); err != nil {
 		return err
 	}
 	return (guardfile.Store{Guards: at.Guard}).Write(ctx, probeShipID, []byte(probeRules))
