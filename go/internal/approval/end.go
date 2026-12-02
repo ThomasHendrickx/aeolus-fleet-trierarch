@@ -76,10 +76,12 @@ func (a *Approvals) LineHanded(ship string, line string) error {
 	})
 }
 
-// Status is the ship's approvals as its crew status shows them (approval path 4.8): how many are open and the last 20 decided.
+// Status is the ship's approvals as its crew status shows them (approval path 4.8): how many are open, the last 20 decided and the last
+// 20 problems, newest first.
 type Status struct {
-	Open   int            `json:"open"`
-	Recent []RecentStatus `json:"recent"`
+	Open     int             `json:"open"`
+	Recent   []RecentStatus  `json:"recent"`
+	Problems []ProblemStatus `json:"problems"`
 	// Revision changes whenever what the crew status shows does.
 	Revision int `json:"-"`
 }
@@ -92,6 +94,18 @@ type RecentStatus struct {
 	Outcome   string     `json:"outcome"`
 	DecidedBy *DecidedBy `json:"decidedBy"`
 	Chain     []string   `json:"chain"`
+}
+
+// ProblemStatus is one approval problem in the crew status: its request is not named.
+type ProblemStatus struct {
+	Kind      string    `json:"kind"`
+	At        fleetTime `json:"at"`
+	FirstAt   fleetTime `json:"firstAt"`
+	Count     int       `json:"count"`
+	Action    string    `json:"action"`
+	Trigger   Trigger   `json:"trigger"`
+	Cause     string    `json:"cause"`
+	MessageID string    `json:"messageId,omitempty"`
 }
 
 // fleetTime is a time as the fleet takes it: ISO 8601 in UTC with milliseconds.
@@ -107,7 +121,10 @@ func (a *Approvals) Status(ship string) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	status := Status{Open: len(state.Requests), Recent: []RecentStatus{}, Revision: state.Revision}
+	status := Status{Open: len(state.Requests), Recent: []RecentStatus{}, Problems: []ProblemStatus{}, Revision: state.Revision}
+	for _, problem := range state.Problems {
+		status.Problems = append(status.Problems, ProblemStatus{Kind: problem.Kind, At: fleetTime(problem.At), FirstAt: fleetTime(problem.FirstAt), Count: problem.Count, Action: problem.Action, Trigger: problem.Trigger, Cause: problem.Cause, MessageID: problem.MessageID})
+	}
 	for _, recent := range state.Recent {
 		status.Recent = append(status.Recent, RecentStatus{At: fleetTime(recent.At), Action: recent.Action, Trigger: recent.Trigger, Outcome: recent.Outcome, DecidedBy: recent.DecidedBy, Chain: recent.Chain})
 	}

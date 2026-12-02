@@ -131,9 +131,9 @@ func TestTheQuestionGoesThroughThePluginWithTheSessionsModel(t *testing.T) {
 }
 
 func TestAnAnswerInTheStoreIsRead(t *testing.T) {
-	scripts := &fakeScripts{reply: `{"deliveryId":"dlv_1","senderShipId":"` + anOwnerID + `","senderName":"thomas","inReplyTo":"msg_2","contentType":"application/vnd.aeolus.answer+json","payload":"{\"option\":1}"}`}
+	scripts := &fakeScripts{reply: `{"deliveryId":"dlv_1","messageId":"msg_3","senderShipId":"` + anOwnerID + `","senderName":"thomas","inReplyTo":"msg_2","contentType":"application/vnd.aeolus.answer+json","payload":"{\"option\":1}"}`}
 	reply, ok, err := aPluginAsker(scripts).Receive(context.Background(), aShipID)
-	if err != nil || !ok || reply != (Reply{DeliveryID: "dlv_1", SenderShipID: anOwnerID, SenderName: "thomas", InReplyTo: "msg_2", Payload: `{"option":1}`}) {
+	if err != nil || !ok || reply != (Reply{DeliveryID: "dlv_1", MessageID: "msg_3", SenderShipID: anOwnerID, SenderName: "thomas", InReplyTo: "msg_2", Payload: `{"option":1}`}) {
 		t.Fatalf("Receive = %+v, %v, %v", reply, ok, err)
 	}
 }

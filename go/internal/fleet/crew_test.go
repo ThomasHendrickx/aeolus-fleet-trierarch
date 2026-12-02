@@ -409,13 +409,13 @@ func TestAUsageLimitNoticeGoesToTheRequesterOrFallsBackToTheOwner(t *testing.T) 
 func TestARunningStatusCarriesTheShipsApprovals(t *testing.T) {
 	recorded, client := aFleetAnswering(t, map[string]string{"/api/v1/fleet/reportCrewStatus": `{}`})
 	client.Approvals = func(shipID string) (approval.Status, bool) {
-		return approval.Status{Open: 1, Recent: []approval.RecentStatus{}}, shipID == scout
+		return approval.Status{Open: 1, Recent: []approval.RecentStatus{}, Problems: []approval.ProblemStatus{}}, shipID == scout
 	}
 
 	if err := client.WriteStatus(scout, "running", 1, "2026-11-04T10:00:00.000Z"); err != nil {
 		t.Fatal(err)
 	}
-	sameJSON(t, recorded.asked["/api/v1/fleet/reportCrewStatus"], `{"shipId":"`+scout+`","status":"running","attempt":1,"startedAt":"2026-11-04T10:00:00.000Z","approvals":{"open":1,"recent":[]}}`)
+	sameJSON(t, recorded.asked["/api/v1/fleet/reportCrewStatus"], `{"shipId":"`+scout+`","status":"running","attempt":1,"startedAt":"2026-11-04T10:00:00.000Z","approvals":{"open":1,"recent":[],"problems":[]}}`)
 }
 
 func TestAStatusOtherThanRunningCarriesNoApprovals(t *testing.T) {

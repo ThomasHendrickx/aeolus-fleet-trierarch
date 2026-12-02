@@ -40,3 +40,9 @@ func TestTheMinimumCoreVersionAnswersTheOwnerRootAndKindAndTakesApprovals(t *tes
 		t.Fatalf("whoami ownerRoot and ownerKind and the approval field need core 0.50.0, got %s", MinimumCoreVersion)
 	}
 }
+
+func TestTheMinimumCoreVersionTakesApprovalProblems(t *testing.T) {
+	if slices.Compare(versionOf(MinimumCoreVersion), []int{0, 52, 0}) < 0 {
+		t.Fatalf("the crew status approvals take problems from core 0.52.0, got minimum %s", MinimumCoreVersion)
+	}
+}

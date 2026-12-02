@@ -170,6 +170,7 @@ func (p PluginAsker) Receive(ctx context.Context, ship string) (Reply, bool, err
 	}
 	var delivery struct {
 		DeliveryID   string `json:"deliveryId"`
+		MessageID    string `json:"messageId"`
 		SenderShipID string `json:"senderShipId"`
 		SenderName   string `json:"senderName"`
 		InReplyTo    string `json:"inReplyTo"`
