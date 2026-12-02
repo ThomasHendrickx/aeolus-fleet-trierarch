@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/activity"
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/approval"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/guard"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/mcpconfiguration"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/receiving"
@@ -28,7 +29,7 @@ import (
 )
 
 // MinimumCoreVersion is the oldest core the trierarch runs against (decision 0049, docs/compatibility.md).
-const MinimumCoreVersion = "0.51.0"
+const MinimumCoreVersion = "0.51.1"
 
 // Harness is what the trierarch registers its own ship with.
 const Harness = "aeolus-trierarch"
@@ -152,6 +153,8 @@ type Client struct {
 	wakeRetry  func() time.Duration
 	URL        string
 	CrewToken  string
+	// Approvals are each running ship's approvals, stated with its crew status (approval path 4.8); false when they cannot be read.
+	Approvals func(shipID string) (approval.Status, bool)
 }
 
 // AssignedRequests are the crew requests assigned to the trierarch.
@@ -255,6 +258,12 @@ func (c Client) writeStatus(shipID string, crew reconciler.Status, applied *guar
 	body := map[string]any{"shipId": shipID, "status": crew.Status, "attempt": crew.Attempt, "startedAt": started}
 	if applied != nil {
 		body["guard"] = applied
+	}
+	// A running status states the approvals each time: core reads one without them as unknown.
+	if c.Approvals != nil && crew.Status == "running" {
+		if approvals, ok := c.Approvals(shipID); ok {
+			body["approvals"] = approvals
+		}
 	}
 	return call(c.URL, request{path: "/fleet/reportCrewStatus", crewToken: c.CrewToken, body: body}, &map[string]any{})
 }

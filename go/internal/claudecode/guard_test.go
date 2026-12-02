@@ -376,9 +376,22 @@ func aContainerGuardedHarness(t *testing.T) (Harness, *aRuntime, string) {
 	// The ships' sockets as the trierarch names them, a quote in their path, which the hook's shell must keep.
 	sockets := "/run/aeolus/o'brien sockets"
 	harness = guarding.WithContainerGuard(sockets)
-	harness.Runtime = aContainerRuntime{aRuntime: running, homes: harness.Homes, temp: t.TempDir()}
+	harness.Runtime = aContainerRuntime{aRuntime: running, homes: harness.Homes, temp: t.TempDir(), hooks: &aContainerHook{answer: refusingHook}}
+	// Detection proved the guard in the session image.
+	harness.GuardVersion = func(context.Context) string { return "2.1.293" }
 	withKeptRules(t, harness, aRuleSet)
 	return harness, running, sockets
+}
+
+// aContainerHook runs a hook in the ship's container as its answer says, and keeps each run.
+type aContainerHook struct {
+	answer func(ctx context.Context, command string, call []byte) (string, int)
+	ran    []containerHookRun
+}
+
+type containerHookRun struct {
+	shipID, folder, shipFolder, command string
+	call                                map[string]any
 }
 
 // aContainerRuntime runs each session in a container that sees the session's folder at its own path, its ship's home as
@@ -387,6 +400,17 @@ type aContainerRuntime struct {
 	*aRuntime
 	homes string
 	temp  string
+	hooks *aContainerHook
+}
+
+func (r aContainerRuntime) RunHook(ctx context.Context, shipID string, folder string, shipFolder string, command string, call []byte) (string, int) {
+	if r.hooks == nil {
+		return "no hook runs in this container", 127
+	}
+	var read map[string]any
+	_ = json.Unmarshal(call, &read)
+	r.hooks.ran = append(r.hooks.ran, containerHookRun{shipID: shipID, folder: folder, shipFolder: shipFolder, command: command, call: read})
+	return r.hooks.answer(ctx, command, call)
 }
 
 func (r aContainerRuntime) Mounts(shipID string, folder string, shipFolder string) []container.Mount {
@@ -722,5 +746,66 @@ func TestASessionWhoseInstalledHookDoesNotRefuseTheKnownForbiddenCallStartsNothi
 				t.Fatalf("Launch = %v, started %d, want guard check failed and nothing started", err, len(running.started))
 			}
 		})
+	}
+}
+
+func TestInAContainerAGuardedSessionRunsItsHookInItsContainerOnAKnownForbiddenCallBeforeItStarts(t *testing.T) {
+	harness, running, _ := aContainerGuardedHarness(t)
+	hooks := harness.Runtime.(aContainerRuntime).hooks
+	entry := anEntry(t)
+	entry.ShipFolder = filepath.Join(t.TempDir(), scout)
+
+	if err := harness.Launch(entry, true, "launch-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[string]any{
+		"session_id": "aeolus-guard-self-check", "cwd": entry.Folder, "hook_event_name": "PreToolUse",
+		"tool_name": "Write", "tool_input": map[string]any{"file_path": "/home/ubuntu/.claude/settings.json", "content": ""},
+	}
+	hook := `curl --silent --show-error --fail-with-body --max-time 10 --unix-socket '` + entry.ShipFolder + `/sockets/fleet.sock' --data-binary @- http://localhost/guard/check >&2 || exit 2`
+	if len(hooks.ran) != 1 {
+		t.Fatalf("the hook ran %d times in the container, want once", len(hooks.ran))
+	}
+	ran := hooks.ran[0]
+	if ran.shipID != scout || ran.folder != entry.Folder || ran.shipFolder != entry.ShipFolder || ran.command != hook || mustJSON(t, ran.call) != mustJSON(t, want) {
+		t.Fatalf("the hook ran as %+v, want %s in the ship's container with %v", ran, hook, want)
+	}
+	if len(running.started) != 1 {
+		t.Fatalf("started %d sessions, want 1 after its check", len(running.started))
+	}
+}
+
+func TestInAContainerASessionWhoseHookDoesNotRefuseTheKnownForbiddenCallStartsNothing(t *testing.T) {
+	for name, answer := range map[string]struct {
+		stderr string
+		code   int
+	}{
+		"the call runs":                {code: 0},
+		"no curl in the image":         {stderr: "sh: 1: curl: not found\n", code: 2},
+		"no socket":                    {stderr: "curl: (7) Couldn't connect to server\n", code: 2},
+		"the guard failed":             {stderr: "Refused by the guard: guard failed: panic.\n", code: 2},
+		"the hook did not end in time": {code: -1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			harness, running, _ := aContainerGuardedHarness(t)
+			harness.Runtime.(aContainerRuntime).hooks.answer = func(context.Context, string, []byte) (string, int) { return answer.stderr, answer.code }
+
+			err := harness.Launch(anEntry(t), true, "launch-1")
+
+			if !errors.Is(err, guard.ErrCheckFailed) || len(running.started) != 0 {
+				t.Fatalf("Launch = %v, started %d, want guard check failed and nothing started", err, len(running.started))
+			}
+		})
+	}
+}
+
+func TestInAContainerASessionWithoutARuleSetRunsNoHookBeforeItStarts(t *testing.T) {
+	harness, running, _ := aContainerGuardedHarness(t)
+	withKeptRules(t, harness, `{"shipId":"`+scout+`","settingsVersion":0,"sets":[]}`)
+	hooks := harness.Runtime.(aContainerRuntime).hooks
+
+	if err := harness.Launch(anEntry(t), true, "launch-1"); err != nil || len(running.started) != 1 || len(hooks.ran) != 0 {
+		t.Fatalf("Launch = %v, started %d, hook ran %d times, want it started unchecked", err, len(running.started), len(hooks.ran))
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/approval"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/reconciler"
 )
 
@@ -403,4 +404,28 @@ func TestAUsageLimitNoticeGoesToTheRequesterOrFallsBackToTheOwner(t *testing.T) 
 			}
 		})
 	}
+}
+
+func TestARunningStatusCarriesTheShipsApprovals(t *testing.T) {
+	recorded, client := aFleetAnswering(t, map[string]string{"/api/v1/fleet/reportCrewStatus": `{}`})
+	client.Approvals = func(shipID string) (approval.Status, bool) {
+		return approval.Status{Open: 1, Recent: []approval.RecentStatus{}}, shipID == scout
+	}
+
+	if err := client.WriteStatus(scout, "running", 1, "2026-11-04T10:00:00.000Z"); err != nil {
+		t.Fatal(err)
+	}
+	sameJSON(t, recorded.asked["/api/v1/fleet/reportCrewStatus"], `{"shipId":"`+scout+`","status":"running","attempt":1,"startedAt":"2026-11-04T10:00:00.000Z","approvals":{"open":1,"recent":[]}}`)
+}
+
+func TestAStatusOtherThanRunningCarriesNoApprovals(t *testing.T) {
+	recorded, client := aFleetAnswering(t, map[string]string{"/api/v1/fleet/reportCrewStatus": `{}`})
+	client.Approvals = func(string) (approval.Status, bool) {
+		return approval.Status{Open: 1, Recent: []approval.RecentStatus{}}, true
+	}
+
+	if err := client.WriteStatus(scout, "crewing", 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	sameJSON(t, recorded.asked["/api/v1/fleet/reportCrewStatus"], `{"shipId":"`+scout+`","status":"crewing","attempt":0,"startedAt":null}`)
 }

@@ -14,7 +14,7 @@ import (
 	"testing"
 )
 
-func TestPermissionAnswersAreTakenBeforeHandOverOrKeptForTheNextTurn(t *testing.T) {
+func TestApprovalAnswersAreTakenBeforeHandOverOrKeptForTheNextTurn(t *testing.T) {
 	for _, take := range []bool{true, false} {
 		t.Run(fmt.Sprint(take), func(t *testing.T) {
 			var receives, acks, handled atomic.Int32
@@ -50,7 +50,7 @@ func TestPermissionAnswersAreTakenBeforeHandOverOrKeptForTheNextTurn(t *testing.
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("write identity: %v: %s", err, out)
 			}
-			reply, err := p.PermissionReply(context.Background(), folder)
+			reply, err := p.ApprovalReply(context.Background(), folder)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -61,7 +61,7 @@ func TestPermissionAnswersAreTakenBeforeHandOverOrKeptForTheNextTurn(t *testing.
 			if delivery.DeliveryID != "dlv_01m6jyczpnpp5c0vxh54c966cw" || !strings.Contains(delivery.Payload, `"option":1`) {
 				t.Fatalf("reply = %s", reply)
 			}
-			if err := p.FinishPermissionReply(context.Background(), folder, delivery.DeliveryID, take); err != nil {
+			if err := p.FinishApprovalReply(context.Background(), folder, delivery.DeliveryID, take); err != nil {
 				t.Fatal(err)
 			}
 			if acks.Load() != 1 {
@@ -70,7 +70,7 @@ func TestPermissionAnswersAreTakenBeforeHandOverOrKeptForTheNextTurn(t *testing.
 			if take && handled.Load() != 1 {
 				t.Fatalf("handled = %d, want 1", handled.Load())
 			}
-			again, err := p.PermissionReply(context.Background(), folder)
+			again, err := p.ApprovalReply(context.Background(), folder)
 			if err != nil || strings.TrimSpace(again) != "{}" {
 				t.Fatalf("next reply %q, error %v", again, err)
 			}

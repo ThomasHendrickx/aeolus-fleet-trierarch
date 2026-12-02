@@ -237,6 +237,32 @@ func TestNothingHandedOverTypesNothing(t *testing.T) {
 	}
 }
 
+func TestAnApprovalsLineIsTypedIntoTheIdleSessionAsAWake(t *testing.T) {
+	harness, running, _ := aHarness(t)
+	line := "Your owner allowed once: Run `ls`. Retry this exact action."
+	harness = withPushAnswering(t, harness, line, 0)
+
+	isTold, err := harness.Tell(anEntry(t), line)
+
+	if err != nil || !isTold {
+		t.Fatalf("Tell = %v %v, want told", isTold, err)
+	}
+	if want := UserLine(line + " " + prompt.NoTerminalQuestions); !slices.Equal(running.sent, []string{want}) {
+		t.Fatalf("sent %q, want %q", running.sent, want)
+	}
+}
+
+func TestNoApprovalsLineIsTypedWhileTheTurnIsBusy(t *testing.T) {
+	harness, running, _ := aHarness(t)
+	harness = withPushAnswering(t, harness, "", 1)
+
+	isTold, err := harness.Tell(anEntry(t), "Your owner denied: Run `ls`.")
+
+	if err != nil || isTold || len(running.sent) != 0 {
+		t.Fatalf("Tell = %v %v, sent %q, want nothing", isTold, err, running.sent)
+	}
+}
+
 func TestAForcedMessageStopsABusyTurnBeforeItsLineGoesIn(t *testing.T) {
 	cases := []struct {
 		isTurnBusy bool

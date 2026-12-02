@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/approval"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/mcpconfiguration"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/mcpproxy"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/mcpservers"
@@ -328,24 +329,16 @@ func TestAPidFileNamingAnUnrelatedLiveProcessSignalsNothing(t *testing.T) {
 	}
 }
 
-type waitingOwner struct {
-	started chan struct{}
-	ended   chan struct{}
+// askedCheck refuses every call as asked, as the approval check does for a call with no grant.
+type askedCheck struct{}
+
+func (askedCheck) Check(context.Context, string, approval.Call, approval.Trigger) approval.Verdict {
+	return approval.Verdict{Reason: approval.ReasonAsked}
 }
 
-func (w waitingOwner) Owner(context.Context, string) (permissions.Owner, error) {
-	return permissions.Owner{IsPerson: true}, nil
-}
-func (w waitingOwner) Ask(ctx context.Context, _ string, _ permissions.Request) permissions.Decision {
-	close(w.started)
-	<-ctx.Done()
-	close(w.ended)
-	return permissions.Decision{Behavior: "deny", Message: "cancelled"}
-}
-
-func TestRestartingTheProxyEndsItsPrivatePermissionWaitAndStartsWithNoWait(t *testing.T) {
+func TestTheProxyCarriesAPermissionCallToTheTrierarchsApprovalCheckAndAnswersAtOnce(t *testing.T) {
 	runtime := aRuntime(t)
-	short, err := os.MkdirTemp("", "permission-restart-")
+	short, err := os.MkdirTemp("", "permission-check-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,8 +354,7 @@ func TestRestartingTheProxyEndsItsPrivatePermissionWaitAndStartsWithNoWait(t *te
 	if err := mcpproxy.WriteAccess(folder, mcpproxy.Access{Token: "permission-token", Servers: []string{permissions.Server}}); err != nil {
 		t.Fatal(err)
 	}
-	owner := waitingOwner{started: make(chan struct{}), ended: make(chan struct{})}
-	channel, err := permissions.Listen(filepath.Join(short, permissions.Socket), func(ship, token string) bool { return mcpproxy.AuthorizesPermission(runtime.Sessions, ship, token) }, owner)
+	channel, err := permissions.Listen(filepath.Join(short, permissions.Socket), func(ship, token string) bool { return mcpproxy.AuthorizesPermission(runtime.Sessions, ship, token) }, askedCheck{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,39 +363,15 @@ func TestRestartingTheProxyEndsItsPrivatePermissionWaitAndStartsWithNoWait(t *te
 		t.Fatal(err)
 	}
 	address, _ := runtime.URL()
-	request, _ := http.NewRequest(http.MethodPost, address+mcpproxy.PathOf(scout, permissions.Server), strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"ask"}}`))
+	request, _ := http.NewRequest(http.MethodPost, address+mcpproxy.PathOf(scout, permissions.Server), strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"ask","arguments":{"tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"use-1"}}}`))
 	request.Header.Set("Authorization", "Bearer permission-token")
 	answer, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer answer.Body.Close()
-	select {
-	case <-owner.started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("private wait did not start")
-	}
-	if err := runtime.Keep(false); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-owner.ended:
-	case <-time.After(5 * time.Second):
-		t.Fatal("wait outlived proxy process")
-	}
-	if err := runtime.Keep(true); err != nil {
-		t.Fatal(err)
-	}
-	address, _ = runtime.URL()
-	request, _ = http.NewRequest(http.MethodPost, address+mcpproxy.PathOf(scout, permissions.Server), strings.NewReader(`{"jsonrpc":"2.0","id":8,"method":"ping"}`))
-	request.Header.Set("Authorization", "Bearer permission-token")
-	ping, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ping.Body.Close()
-	text, _ := io.ReadAll(ping.Body)
-	if !strings.Contains(string(text), `"id":8`) {
-		t.Fatalf("restarted proxy = %s", text)
+	text, _ := io.ReadAll(answer.Body)
+	if !strings.Contains(string(text), `asked your owner; a yes lets you retry this exact action`) {
+		t.Fatalf("answer = %s, want the check's refusal", text)
 	}
 }

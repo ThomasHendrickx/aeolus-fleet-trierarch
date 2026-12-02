@@ -1,42 +1,45 @@
-// Package permissions waits for person-owned ships and denies permission requests.
-// The owner is read for every call; no approval or owner is cached.
+// Package permissions is Claude Code's permission tool, one entrance of the approval check (aeolus-fleet docs/design/approval-path,
+// section 4.6): it answers each call at once with the check's verdict, holds nothing and streams nothing, whatever the owner's kind.
 package permissions
 
 import (
 	"context"
 	"encoding/json"
+
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/approval"
 )
 
 // Server is Claude Code's private permission MCP server name.
 const Server = "aeolus-permissions"
 
-// Owner identifies whether a ship has a person who can answer.
-type Owner struct {
-	IsPerson bool   `json:"isPerson"`
-	ID       string `json:"id,omitempty"`
+// unreachable is the denial when the approval check cannot be reached: nothing is allowed without it.
+const unreachable = "the approval check could not be reached: nobody is asked"
+
+// Request is the call Claude Code asks about, unchanged.
+type Request struct {
+	Tool  string          `json:"tool_name"`
+	UseID string          `json:"tool_use_id"`
+	Input json.RawMessage `json:"input"`
 }
 
-// OwnerReader reads the current owner of one ship.
-type OwnerReader interface {
-	Owner(context.Context, string) (Owner, error)
-}
-
-// Decision is the JSON Claude Code reads from one text content.
+// Decision is the JSON Claude Code reads from one text content. A grant adds no session rule of Claude Code's own: a session grant
+// answers allow each time Claude Code asks.
 type Decision struct {
-	Behavior           string             `json:"behavior"`
-	Message            string             `json:"message,omitempty"`
-	UpdatedInput       json.RawMessage    `json:"updatedInput,omitempty"`
-	UpdatedPermissions []PermissionUpdate `json:"updatedPermissions,omitempty"`
+	Behavior     string          `json:"behavior"`
+	Message      string          `json:"message,omitempty"`
+	UpdatedInput json.RawMessage `json:"updatedInput,omitempty"`
 }
 
-// Deny reads the owner and refuses with the reason. Person questions arrive in a later slice.
-func Deny(ctx context.Context, ship string, owners OwnerReader) Decision {
-	owner, err := owners.Owner(ctx, ship)
-	message := "this ship's owner is argo: nobody is asked"
-	if err != nil {
-		message = "could not read this ship's owner: nobody is asked"
-	} else if owner.IsPerson {
-		message = "permission questions for person-owned ships are not available yet"
+// Checker is the approval check.
+type Checker interface {
+	Check(ctx context.Context, ship string, call approval.Call, trigger approval.Trigger) approval.Verdict
+}
+
+// decide runs the check on the exact Claude Code call: allow with its input unchanged, or deny with the check's reason.
+func decide(ctx context.Context, check Checker, ship string, request Request) Decision {
+	verdict := check.Check(ctx, ship, approval.Call{Harness: "claude-code", Tool: request.Tool, Input: request.Input}, approval.HarnessPermission)
+	if verdict.IsAllowed {
+		return Decision{Behavior: "allow", UpdatedInput: request.Input}
 	}
-	return Decision{Behavior: "deny", Message: message}
+	return Decision{Behavior: "deny", Message: verdict.Reason}
 }

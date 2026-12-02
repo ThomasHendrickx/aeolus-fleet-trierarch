@@ -3,6 +3,7 @@ package mcpproxy
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/mcpconfiguration"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/mcpservers"
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/permissions"
 )
 
 const (
@@ -521,11 +523,11 @@ func TestAnAccessKeepsTheIdentityItsSessionWasStartedUnderAcrossARestartOfThePro
 	}
 }
 
-func TestThePermissionServerNeedsNoRemoteConfigurationAndReturnsOneTextDenial(t *testing.T) {
-	sessions := t.TempDir()
-	aSession(t, sessions, scout, os.Getpid(), Access{Token: "permission-token", Servers: []string{"aeolus-permissions"}})
-	proxy := Proxy{Sessions: sessions}
-	request := httptest.NewRequest(http.MethodPost, PathOf(scout, "aeolus-permissions"), strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"ask","arguments":{"tool_name":"Bash","input":{"command":"touch denied"},"tool_use_id":"use-1"}}}`))
+// permissionCall calls the permission tool as Claude Code does, and answers the response and its one text content.
+func permissionCall(t *testing.T, proxy Proxy, body string) (*httptest.ResponseRecorder, string) {
+	t.Helper()
+	aSession(t, proxy.Sessions, scout, os.Getpid(), Access{Token: "permission-token", Servers: []string{"aeolus-permissions"}})
+	request := httptest.NewRequest(http.MethodPost, PathOf(scout, "aeolus-permissions"), strings.NewReader(body))
 	request.Header.Set("Authorization", "Bearer permission-token")
 	answer := httptest.NewRecorder()
 	proxy.ServeHTTP(answer, request)
@@ -538,10 +540,42 @@ func TestThePermissionServerNeedsNoRemoteConfigurationAndReturnsOneTextDenial(t 
 		}
 	}
 	if err := json.Unmarshal(answer.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
+		t.Fatalf("answer %q: %v", answer.Body.String(), err)
 	}
-	if answer.Code != 200 || len(got.Result.Content) != 1 || got.Result.Content[0].Type != "text" || got.Result.Content[0].Text != `{"behavior":"deny","message":"could not read this ship's owner: nobody is asked"}` {
-		t.Fatalf("answer = %d %s, want one JSON text denial", answer.Code, answer.Body.String())
+	if answer.Code != 200 || len(got.Result.Content) != 1 || got.Result.Content[0].Type != "text" {
+		t.Fatalf("answer = %d %s, want one JSON text", answer.Code, answer.Body.String())
+	}
+	return answer, got.Result.Content[0].Text
+}
+
+const aPermissionCall = `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"ask","arguments":{"tool_name":"Edit","input":{"file_path":"src/a.ts","old_string":"before","new_string":"after"},"tool_use_id":"use-1"}}}`
+
+func TestThePermissionToolIsAnsweredAtOnceByTheApprovalCheckWithNoHoldOrProgressStream(t *testing.T) {
+	var got permissions.Request
+	proxy := Proxy{Sessions: t.TempDir(), Permission: func(_ context.Context, ship, token string, request permissions.Request) permissions.Decision {
+		if ship != scout || token != "permission-token" {
+			return permissions.Decision{Behavior: "deny", Message: "wrong session"}
+		}
+		got = request
+		return permissions.Decision{Behavior: "deny", Message: "asked your owner; a yes lets you retry this exact action"}
+	}}
+	answer, text := permissionCall(t, proxy, aPermissionCall)
+	if text != `{"behavior":"deny","message":"asked your owner; a yes lets you retry this exact action"}` {
+		t.Fatalf("decision = %s", text)
+	}
+	if kind := answer.Header().Get("Content-Type"); kind != "application/json" {
+		t.Fatalf("content type = %q, want one JSON answer, no event stream", kind)
+	}
+	if got.Tool != "Edit" || got.UseID != "use-1" || string(got.Input) != `{"file_path":"src/a.ts","old_string":"before","new_string":"after"}` {
+		text, _ := json.Marshal(got)
+		t.Fatalf("request = %s, want the whole call", text)
+	}
+}
+
+func TestThePermissionToolFailsClosedWithoutTheApprovalCheck(t *testing.T) {
+	_, text := permissionCall(t, Proxy{Sessions: t.TempDir()}, aPermissionCall)
+	if text != `{"behavior":"deny","message":"the approval check could not be reached: nobody is asked"}` {
+		t.Fatalf("decision = %s, want a denial", text)
 	}
 }
 

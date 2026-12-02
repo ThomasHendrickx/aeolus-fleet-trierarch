@@ -279,6 +279,16 @@ func (h *aHarness) HandOver(entry reconciler.Entry) (bool, error) {
 	h.handed = append(h.handed, "wake "+entry.ShipID)
 	return true, nil
 }
+
+// Tell tells the idle session the line, marking its turn busy as the plugin does; false while the turn is not idle.
+func (h *aHarness) Tell(entry reconciler.Entry, line string) (bool, error) {
+	if h.turns[entry.Folder] != reconciler.TurnIdle {
+		return false, nil
+	}
+	h.turns[entry.Folder] = reconciler.TurnBusy
+	h.handed = append(h.handed, "tell "+line)
+	return true, nil
+}
 func (h *aHarness) ForceOver(entry reconciler.Entry, isTurnBusy bool) (bool, error) {
 	h.handed = append(h.handed, fmt.Sprintf("force %s busy %v", entry.ShipID, isTurnBusy))
 	return true, nil
@@ -3597,23 +3607,24 @@ func TestClaudeCodeKeepsThePermissionProxyRunningWithoutKeysOrRemoteServers(t *t
 	}
 }
 
-func TestAReleaseDrainsPermissionWithdrawalsAfterStoppingAndBeforeItsIdentityOrLeaseGoes(t *testing.T) {
+func TestAReleaseEndsTheApprovalsAfterStoppingAndBeforeItsIdentityOrLeaseGoes(t *testing.T) {
 	pass := aRunPass(t)
+	approvals := withApprovals(pass)
 	pass.crewed(t)
-	drained := false
-	pass.pass.EndPermissions = func(ship string) {
-		drained = true
+	ended := false
+	approvals.onEnd = func(ship string) {
+		ended = true
 		if ship != scout || !slices.Contains(pass.sessions.stopped, scout) {
-			t.Errorf("drained %s before its session stopped", ship)
+			t.Errorf("ended %s before its session stopped", ship)
 		}
 		if !pass.harness.HasIdentity(pass.store.state.Entries[scout]) || slices.Contains(pass.fleet.calls, "release "+scout) {
-			t.Error("identity or lease ended before permission withdrawals")
+			t.Error("identity or lease ended before the approvals were withdrawn")
 		}
 	}
 	pass.fleet.requests = []reconciler.Request{aRequest("releasing")}
 	pass.run(t)
-	if !drained || !slices.Contains(pass.fleet.calls, "release "+scout) {
-		t.Fatalf("drained %v, fleet calls %v", drained, pass.fleet.calls)
+	if !ended || !slices.Contains(pass.fleet.calls, "release "+scout) {
+		t.Fatalf("ended %v, fleet calls %v", ended, pass.fleet.calls)
 	}
 }
 

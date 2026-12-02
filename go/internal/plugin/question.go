@@ -65,17 +65,56 @@ func (p Plugin) permissionScript(ctx context.Context, folder, script, input stri
 	return string(out), nil
 }
 
-// PermissionReply receives into the plugin's store without handing a prompt.
-func (p Plugin) PermissionReply(ctx context.Context, folder string, otherQuestions ...string) (string, error) {
-	return p.permissionScript(ctx, folder, "aeolus-push.sh", "", append([]string{"permission-receive"}, otherQuestions...)...)
+// ApprovalReply receives the next answer into the plugin's store without handing a prompt (approval path 4.3).
+func (p Plugin) ApprovalReply(ctx context.Context, folder string, otherQuestions ...string) (string, error) {
+	return p.permissionScript(ctx, folder, "aeolus-push.sh", "", append([]string{"approval-receive"}, otherQuestions...)...)
 }
 
-// FinishPermissionReply acknowledges a reply and consumes it or leaves it for hand-over.
-func (p Plugin) FinishPermissionReply(ctx context.Context, folder, id string, take bool) error {
+// FinishApprovalReply acknowledges an answer and takes it before hand-over or leaves it for ordinary hand-over.
+func (p Plugin) FinishApprovalReply(ctx context.Context, folder, id string, take bool) error {
 	action := "keep"
 	if take {
 		action = "take"
 	}
-	_, err := p.permissionScript(ctx, folder, "aeolus-push.sh", "", "permission-finish", id, action)
+	_, err := p.permissionScript(ctx, folder, "aeolus-push.sh", "", "approval-finish", id, action)
 	return err
+}
+
+// ApprovalQuestion is an approval request as the plugin's ask script sends it (approval path 4.1).
+type ApprovalQuestion struct {
+	// ID is the question's uuid: a retry asks under the same one, with the same key.
+	ID, Title, Context string
+	// OwnerID is the direct owner's ship it goes to.
+	OwnerID string
+	// Approval is the approval field, a JSON object.
+	Approval string
+	Model    string
+}
+
+// AskApproval asks the owner with the fixed options and the pick deny, the context on stdin, and answers the question's message id.
+func (p Plugin) AskApproval(ctx context.Context, folder string, q ApprovalQuestion) (string, error) {
+	selector := `{"kind":"ship","shipId":"` + q.OwnerID + `"}`
+	text, err := p.permissionScript(ctx, folder, "aeolus-ask.sh", q.Context, "ask", "--id", q.ID, "--selector", selector, "--approval", q.Approval,
+		"--title", q.Title, "--context-stdin",
+		"--option", "Allow once", "This exact action, one time.",
+		"--option", "Allow for this session", "This exact action, as often as the ship needs it, until it is released.",
+		"--option", "Deny", "Nothing runs.",
+		"--pick", "3", "Nothing runs without your yes.",
+		"--model", q.Model)
+	if err != nil {
+		return "", err
+	}
+	message := questionMessageID.FindStringSubmatch(text)
+	if len(message) != 2 {
+		return "", errors.New("approval question script named no message")
+	}
+	return message[1], nil
+}
+
+// TellLine tells the idle session one line of the trierarch's own through the plugin, which marks its turn busy, and answers the line to
+// type; false while the turn is not idle.
+func (p Plugin) TellLine(folder string, line string) (string, bool) {
+	printed, err := p.run("aeolus-push.sh", folder, line, "tell")
+	told := strings.TrimSpace(printed)
+	return told, err == nil && told != ""
 }
