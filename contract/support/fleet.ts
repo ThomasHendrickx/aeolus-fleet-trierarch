@@ -1,6 +1,6 @@
 import { onTestFinished } from 'vitest';
 import { z } from 'zod';
-import { idSchema, type ShipId } from '@aeolus-fleet/common';
+import { idSchema, TRIERARCH_GUARD_RULES_CONTENT_TYPE, trierarchGuardRulesMessageSchema, type ShipId } from '@aeolus-fleet/common';
 import { createApp, createMigratedDatabase, createPrismaClient, createUseCases, FLEET_URL, newKey, OPERATOR, operatorCaller, secretOf, unwrap, type PrismaClient, type ShipCaller, type UseCases } from '@aeolus-fleet/core/testing';
 
 import { recordTestProcess } from '../../scripts/support/test-process.js';
@@ -18,8 +18,8 @@ export interface RepositoriesAt {
   readonly harness: string;
 }
 
-/** The content type the trierarch plugin's ship sends a crew's guard rules in. */
-const GUARD_RULES_TYPE = 'application/vnd.aeolus.trierarch.guard-rules+json';
+/** The fleet's grace period used for guard rules in the contract tests. */
+export const OVERSIGHT_GRACE_SECONDS = 300;
 
 /** The workspace a crew request names for a ship folder of the repositories. */
 const repositoriesOf = (at: RepositoriesAt) => ({ kind: 'repositories' as const, main: { repository: at.main }, subRepositories: (at.subRepositories ?? []).map((repository) => ({ repository })) });
@@ -128,8 +128,8 @@ export async function aFleet(): Promise<Fleet> {
   /** Sends the trierarch the guard rules of the ship's settings version, none of them, as the trierarch plugin sends them for every assignment (guard design 4.4). */
   const sendGuardRules = async (shipId: ShipId, settingsVersion: number): Promise<void> => {
     const caller: ShipCaller = { shipId: pluginShip, fleetId: argo.fleetId, kind: 'agent', scopes: argo.scopes };
-    const payload = JSON.stringify({ fleetId: argo.fleetId, pluginShipId: pluginShip, shipId, settingsVersion, sets: [] });
-    unwrap(await useCases.sendMessage(caller, { selector: { kind: 'ship', shipId: trierarchShip.shipId }, payload, contentType: GUARD_RULES_TYPE, model: 'claude-sonnet-5-5', idempotencyKey: newKey() }));
+    const payload = JSON.stringify(trierarchGuardRulesMessageSchema.parse({ fleetId: argo.fleetId, pluginShipId: pluginShip, shipId, settingsVersion, oversightGraceSeconds: OVERSIGHT_GRACE_SECONDS, sets: [] }));
+    unwrap(await useCases.sendMessage(caller, { selector: { kind: 'ship', shipId: trierarchShip.shipId }, payload, contentType: TRIERARCH_GUARD_RULES_CONTENT_TYPE, model: 'claude-sonnet-5-5', idempotencyKey: newKey() }));
   };
   return {
     url,

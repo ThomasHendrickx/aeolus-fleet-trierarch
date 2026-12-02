@@ -18,7 +18,7 @@ var configured = Identity{FleetID: fleetID, PluginShipID: pluginID}
 func anAssignment(version int) string {
 	text, _ := json.Marshal(map[string]any{
 		"fleetId": fleetID, "pluginShipId": pluginID, "shipId": shipID,
-		"settingsVersion": version, "sets": []any{},
+		"settingsVersion": version, "oversightGraceSeconds": 30, "sets": []any{},
 	})
 	return string(text)
 }
@@ -49,7 +49,7 @@ func TestRulesRequireTheCompleteMessageWithACurrentSettingsVersion(t *testing.T)
 	if err := json.Unmarshal([]byte(anAssignment(1)), &fields); err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"fleetId", "pluginShipId", "shipId", "settingsVersion", "sets"} {
+	for _, field := range []string{"fleetId", "pluginShipId", "shipId", "settingsVersion", "oversightGraceSeconds", "sets"} {
 		t.Run("missing "+field, func(t *testing.T) {
 			copy := make(map[string]any)
 			for key, value := range fields {

@@ -22,21 +22,29 @@ type Identity struct {
 
 // Assignment is the complete rule resolution pinned to a settings version.
 type Assignment struct {
-	FleetID         string            `json:"fleetId"`
-	PluginShipID    string            `json:"pluginShipId"`
-	ShipID          string            `json:"shipId"`
-	SettingsVersion int               `json:"settingsVersion"`
-	Sets            []json.RawMessage `json:"sets"`
+	FleetID               string            `json:"fleetId"`
+	PluginShipID          string            `json:"pluginShipId"`
+	ShipID                string            `json:"shipId"`
+	OversightGraceSeconds int               `json:"oversightGraceSeconds,omitempty"`
+	SettingsVersion       int               `json:"settingsVersion"`
+	Sets                  []json.RawMessage `json:"sets"`
 }
 
 // Read checks the rules message for the configured fleet and plugin ship.
 func Read(payload string, configured Identity) (Assignment, error) {
+	return read(payload, configured, true)
+}
+
+func read(payload string, configured Identity, requiresGrace bool) (Assignment, error) {
 	if !messageSchema(json.RawMessage(payload)) {
 		return Assignment{}, fmt.Errorf("%w: invalid message", ErrRefused)
 	}
 	var message Assignment
 	if err := json.Unmarshal([]byte(payload), &message); err != nil {
 		return Assignment{}, fmt.Errorf("%w: invalid message: %w", ErrRefused, err)
+	}
+	if requiresGrace && message.OversightGraceSeconds == 0 {
+		return Assignment{}, fmt.Errorf("%w: missing oversight grace", ErrRefused)
 	}
 	if configured.FleetID == "" || configured.PluginShipID == "" ||
 		message.FleetID != configured.FleetID || message.PluginShipID != configured.PluginShipID {

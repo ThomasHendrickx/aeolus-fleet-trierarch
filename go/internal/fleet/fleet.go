@@ -46,6 +46,7 @@ type request struct {
 	body      any
 	// isLongPoll leaves the call to end when the fleet answers or the context ends: the fleet holds a receive until something comes.
 	isLongPoll bool
+	onAnswer   func()
 }
 
 // call makes one call: a GET without a body, a POST with one. A crew token that is empty is not sent.
@@ -105,11 +106,17 @@ func callIn(ctx context.Context, fleetURL string, at request, answer any) error 
 			Message string `json:"message"`
 		}
 		if json.Unmarshal(text, &said) == nil && said.Code != "" {
+			if at.onAnswer != nil {
+				at.onAnswer()
+			}
 			refusal = Refusal{Code: said.Code, Message: said.Message}
 		} else {
 			refusal = Refusal{Code: fmt.Sprint(response.StatusCode), Message: "The fleet refused"}
 		}
 		return &refusal
+	}
+	if at.onAnswer != nil {
+		at.onAnswer()
 	}
 	return json.Unmarshal(text, answer)
 }
@@ -153,14 +160,25 @@ type Client struct {
 	wakeRetry  func() time.Duration
 	URL        string
 	CrewToken  string
+	// OnAnswer records contact with the fleet, including a refusal.
+	OnAnswer func()
 	// Approvals are each running ship's approvals, stated with its crew status (approval path 4.8); false when they cannot be read.
 	Approvals func(shipID string) (approval.Status, bool)
+}
+
+func (c Client) call(at request, answer any) error {
+	return c.callIn(context.Background(), at, answer)
+}
+
+func (c Client) callIn(ctx context.Context, at request, answer any) error {
+	at.onAnswer = c.OnAnswer
+	return callIn(ctx, c.URL, at, answer)
 }
 
 // AssignedRequests are the crew requests assigned to the trierarch.
 func (c Client) AssignedRequests() ([]reconciler.Request, error) {
 	requests := []reconciler.Request{}
-	err := call(c.URL, request{path: "/fleet/assignedCrewRequests", crewToken: c.CrewToken}, &requests)
+	err := c.call(request{path: "/fleet/assignedCrewRequests", crewToken: c.CrewToken}, &requests)
 	return requests, err
 }
 
@@ -170,7 +188,7 @@ func (c Client) PendingClears() ([]reconciler.ClearRequest, error) {
 		ShipID     string `json:"shipId"`
 		Repository string `json:"repository"`
 	}
-	if err := call(c.URL, request{path: "/fleet/clearRequests", crewToken: c.CrewToken}, &answer); err != nil {
+	if err := c.call(request{path: "/fleet/clearRequests", crewToken: c.CrewToken}, &answer); err != nil {
 		return nil, err
 	}
 	clears := []reconciler.ClearRequest{}
@@ -183,7 +201,7 @@ func (c Client) PendingClears() ([]reconciler.ClearRequest, error) {
 // ConfirmCleared confirms a clear request to the trierarch's ship with how it came out: removed, or not-kept when it kept no such worktree.
 func (c Client) ConfirmCleared(shipID string, repository string, outcome string) error {
 	body := map[string]string{"shipId": shipID, "repository": repository, "outcome": outcome}
-	return call(c.URL, request{path: "/fleet/confirmWorktreeCleared", crewToken: c.CrewToken, body: body}, &map[string]any{})
+	return c.call(request{path: "/fleet/confirmWorktreeCleared", crewToken: c.CrewToken, body: body}, &map[string]any{})
 }
 
 // Ship is a ship as the fleet holds it: its name and its status, awaitingCrew, crewed or retired, or notFound.
@@ -194,7 +212,7 @@ type Ship struct {
 
 func (c Client) Ship(shipID string) (Ship, error) {
 	var ship Ship
-	err := call(c.URL, request{path: "/fleet/ship", crewToken: c.CrewToken, body: map[string]string{"shipId": shipID}}, &ship)
+	err := c.call(request{path: "/fleet/ship", crewToken: c.CrewToken, body: map[string]string{"shipId": shipID}}, &ship)
 	var refusal *Refusal
 	if errors.As(err, &refusal) && refusal.Code == "NOT_FOUND" {
 		return Ship{Status: "notFound"}, nil
@@ -207,7 +225,7 @@ func (c Client) StartingSecret(shipID string) (string, error) {
 	var answer struct {
 		Secret string `json:"secret"`
 	}
-	err := call(c.URL, request{path: "/fleet/getStartingPrompt", crewToken: c.CrewToken, body: map[string]string{"shipId": shipID}}, &answer)
+	err := c.call(request{path: "/fleet/getStartingPrompt", crewToken: c.CrewToken, body: map[string]string{"shipId": shipID}}, &answer)
 	return answer.Secret, err
 }
 
@@ -217,7 +235,7 @@ func (c Client) RegisterShip(shipID string, secret string, harness string) (stri
 		CrewToken string `json:"crewToken"`
 	}
 	body := map[string]any{"shipId": shipID, "secret": secret, "harness": harness, "location": map[string]string{"kind": "DEVICE"}}
-	if err := call(c.URL, request{path: "/ship/register", body: body}, &answer); err != nil {
+	if err := c.call(request{path: "/ship/register", body: body}, &answer); err != nil {
 		return "", err
 	}
 	if answer.CrewToken == "" {
@@ -228,12 +246,12 @@ func (c Client) RegisterShip(shipID string, secret string, harness string) (stri
 
 // Release ends the lease of a ship the trierarch crews.
 func (c Client) Release(shipID string) error {
-	return call(c.URL, request{path: "/fleet/release", crewToken: c.CrewToken, body: map[string]string{"shipId": shipID}}, &map[string]any{})
+	return c.call(request{path: "/fleet/release", crewToken: c.CrewToken, body: map[string]string{"shipId": shipID}}, &map[string]any{})
 }
 
 // ConfirmRelease confirms a removed request is ended here: the request goes.
 func (c Client) ConfirmRelease(shipID string) error {
-	return call(c.URL, request{path: "/fleet/confirmCrewRelease", crewToken: c.CrewToken, body: map[string]string{"shipId": shipID}}, &map[string]any{})
+	return c.call(request{path: "/fleet/confirmCrewRelease", crewToken: c.CrewToken, body: map[string]string{"shipId": shipID}}, &map[string]any{})
 }
 
 // WriteStatus writes a crew status with its restart attempt and when the session running now started, empty while none runs.
@@ -261,7 +279,7 @@ func (c Client) writeStatus(shipID string, crew reconciler.Status, applied *guar
 			body["approvals"] = approvals
 		}
 	}
-	return call(c.URL, request{path: "/fleet/reportCrewStatus", crewToken: c.CrewToken, body: body}, &map[string]any{})
+	return c.call(request{path: "/fleet/reportCrewStatus", crewToken: c.CrewToken, body: body}, &map[string]any{})
 }
 
 // Receive waits for what is sent to the trierarch's own ship, at most 10 deliveries (decision 0026), until ctx ends.
@@ -274,7 +292,7 @@ func (c Client) Receive(ctx context.Context) ([]receiving.Delivery, error) {
 			Payload      string `json:"payload"`
 		} `json:"deliveries"`
 	}
-	if err := callIn(ctx, c.URL, request{path: "/ship/receive", crewToken: c.CrewToken, body: map[string]int{"max": 10}, isLongPoll: true}, &answer); err != nil {
+	if err := c.callIn(ctx, request{path: "/ship/receive", crewToken: c.CrewToken, body: map[string]int{"max": 10}, isLongPoll: true}, &answer); err != nil {
 		return nil, err
 	}
 	deliveries := []receiving.Delivery{}
@@ -286,12 +304,12 @@ func (c Client) Receive(ctx context.Context) ([]receiving.Delivery, error) {
 
 // Ack acknowledges a delivery.
 func (c Client) Ack(deliveryID string) error {
-	return call(c.URL, request{path: "/ship/ack", crewToken: c.CrewToken, body: map[string]string{"deliveryId": deliveryID}}, &map[string]any{})
+	return c.call(request{path: "/ship/ack", crewToken: c.CrewToken, body: map[string]string{"deliveryId": deliveryID}}, &map[string]any{})
 }
 
 // Pong answers a ping.
 func (c Client) Pong(deliveryID string) error {
-	return call(c.URL, request{path: "/ship/pong", crewToken: c.CrewToken, body: map[string]string{"deliveryId": deliveryID}}, &map[string]any{})
+	return c.call(request{path: "/ship/pong", crewToken: c.CrewToken, body: map[string]string{"deliveryId": deliveryID}}, &map[string]any{})
 }
 
 // Name is the trierarch's own ship's name, as the fleet knows it.
@@ -299,7 +317,7 @@ func (c Client) Name() (string, error) {
 	var answer struct {
 		Name string `json:"name"`
 	}
-	err := call(c.URL, request{path: "/ship/whoami", crewToken: c.CrewToken}, &answer)
+	err := c.call(request{path: "/ship/whoami", crewToken: c.CrewToken}, &answer)
 	return answer.Name, err
 }
 
@@ -308,7 +326,7 @@ func (c Client) FleetID() (string, error) {
 	var answer struct {
 		FleetID string `json:"fleetId"`
 	}
-	if err := call(c.URL, request{path: "/ship/whoami", crewToken: c.CrewToken}, &answer); err != nil {
+	if err := c.call(request{path: "/ship/whoami", crewToken: c.CrewToken}, &answer); err != nil {
 		return "", err
 	}
 	if answer.FleetID == "" {
@@ -320,7 +338,7 @@ func (c Client) FleetID() (string, error) {
 // GiveBack gives back a request the trierarch cannot crew, with why. A refusal of the fleet, as when the crew is final, is answered as the refusal, not as a failure.
 func (c Client) GiveBack(shipID string, settingsVersion int, reason string) (*Refusal, error) {
 	body := map[string]any{"shipId": shipID, "settingsVersion": settingsVersion, "reason": reason}
-	err := call(c.URL, request{path: "/fleet/giveBackCrewRequest", crewToken: c.CrewToken, body: body}, &map[string]any{})
+	err := c.call(request{path: "/fleet/giveBackCrewRequest", crewToken: c.CrewToken, body: body}, &map[string]any{})
 	var refusal *Refusal
 	if errors.As(err, &refusal) {
 		return refusal, nil
@@ -334,7 +352,7 @@ func (c Client) Inbox(crewToken string) (reconciler.Inbox, error) {
 		Waiting int `json:"waiting"`
 		Forced  int `json:"forced"`
 	}
-	err := call(c.URL, request{path: "/ship/inbox", crewToken: crewToken, body: map[string]any{}}, &answer)
+	err := c.call(request{path: "/ship/inbox", crewToken: crewToken, body: map[string]any{}}, &answer)
 	var refusal *Refusal
 	if errors.As(err, &refusal) && isLeaseEnded(refusal) {
 		return reconciler.Inbox{IsLeaseEnded: true}, nil
@@ -347,24 +365,24 @@ func (c Client) Inbox(crewToken string) (reconciler.Inbox, error) {
 
 // ReportFor reports on a ship's behalf, with its session's crew token.
 func (c Client) ReportFor(crewToken string, state string, note string) error {
-	return call(c.URL, request{path: "/ship/report", crewToken: crewToken, body: map[string]string{"state": state, "note": note}}, &map[string]any{})
+	return c.call(request{path: "/ship/report", crewToken: crewToken, body: map[string]string{"state": state, "note": note}}, &map[string]any{})
 }
 
 // ReportSelf reports as the trierarch's own ship, with its own crew token: its state, note and details.
 func (c Client) ReportSelf(state string, note string, details any) error {
-	return call(c.URL, request{path: "/ship/report", crewToken: c.CrewToken, body: map[string]any{"state": state, "note": note, "details": details}}, &map[string]any{})
+	return c.call(request{path: "/ship/report", crewToken: c.CrewToken, body: map[string]any{"state": state, "note": note, "details": details}}, &map[string]any{})
 }
 
 // send sends a message from the trierarch's own ship to the ship named or identified by the selector, as markdown.
 func (c Client) send(selector map[string]string, text string, idempotencyKey string) error {
 	body := map[string]any{"selector": selector, "payload": text, "contentType": "text/markdown", "idempotencyKey": idempotencyKey}
-	return call(c.URL, request{path: "/ship/send", crewToken: c.CrewToken, body: body}, &map[string]any{})
+	return c.call(request{path: "/ship/send", crewToken: c.CrewToken, body: body}, &map[string]any{})
 }
 
 // AskForTrustedRepositories asks the trierarch plugin's ship for the trusted repositories again, as the trierarch's own ship (aeolus-fleet#384).
 func (c Client) AskForTrustedRepositories(pluginShipID string) error {
 	body := map[string]any{"selector": map[string]string{"kind": "ship", "shipId": pluginShipID}, "payload": "{}", "contentType": trusted.RequestContentType, "idempotencyKey": newKey()}
-	return call(c.URL, request{path: "/ship/send", crewToken: c.CrewToken, body: body}, &map[string]any{})
+	return c.call(request{path: "/ship/send", crewToken: c.CrewToken, body: body}, &map[string]any{})
 }
 
 // AskForMcpConfiguration asks the trierarch plugin's ship for the current MCP configuration, as the trierarch's own ship.
@@ -380,7 +398,7 @@ func (c Client) ConfirmMcpConfiguration(pluginShipID string, payload string) err
 // sendPlugin sends the trierarch plugin's ship a message of the content type, with a key of its own.
 func (c Client) sendPlugin(pluginShipID string, contentType string, payload string) error {
 	body := map[string]any{"selector": map[string]string{"kind": "ship", "shipId": pluginShipID}, "payload": payload, "contentType": contentType, "idempotencyKey": newKey()}
-	return call(c.URL, request{path: "/ship/send", crewToken: c.CrewToken, body: body}, &map[string]any{})
+	return c.call(request{path: "/ship/send", crewToken: c.CrewToken, body: body}, &map[string]any{})
 }
 
 // activitiesPerCall is the most activities the fleet takes in one reportActivity call.
@@ -420,7 +438,7 @@ func (c Client) ReportActivity(intervalSeconds int, activities []ShipActivity) e
 				Message string
 			}
 		}
-		if err := call(c.URL, request{path: "/fleet/reportActivity", crewToken: c.CrewToken, body: body}, &answer); err != nil {
+		if err := c.call(request{path: "/fleet/reportActivity", crewToken: c.CrewToken, body: body}, &answer); err != nil {
 			return err
 		}
 		if refusedErr == nil && len(answer.Refused) > 0 {
@@ -437,7 +455,7 @@ const usageContentType = "application/vnd.aeolus.trierarch.usage+json"
 // SendUsage sends the trierarch plugin's ship a usage message as the trierarch's own ship; the fleet's refusal, such as its daily message limit, is an error, and the key makes a retry safe.
 func (c Client) SendUsage(pluginShipID string, payload string, idempotencyKey string) error {
 	body := map[string]any{"selector": map[string]string{"kind": "ship", "shipId": pluginShipID}, "payload": payload, "contentType": usageContentType, "idempotencyKey": idempotencyKey}
-	return call(c.URL, request{path: "/ship/send", crewToken: c.CrewToken, body: body}, &map[string]any{})
+	return c.call(request{path: "/ship/send", crewToken: c.CrewToken, body: body}, &map[string]any{})
 }
 
 // ReportToArgo tells argo; the idempotency key makes a retry safe, so a notice told twice reaches argo once.
@@ -520,7 +538,7 @@ func (c Client) UsageLimitRecipient(shipID string) (string, error) {
 			} `json:"requestedBy"`
 		} `json:"crewRequest"`
 	}
-	if err := call(c.URL, request{path: "/fleet/ship", crewToken: c.CrewToken, body: map[string]string{"shipId": shipID}}, &ship); err != nil {
+	if err := c.call(request{path: "/fleet/ship", crewToken: c.CrewToken, body: map[string]string{"shipId": shipID}}, &ship); err != nil {
 		return "", err
 	}
 	if ship.CrewRequest != nil && ship.CrewRequest.RequestedBy != nil {
@@ -537,7 +555,7 @@ func (c Client) OwnerOf(shipID string) (string, error) {
 	var ship struct {
 		OwnerShipID *string `json:"ownerShipId"`
 	}
-	if err := call(c.URL, request{path: "/fleet/ship", crewToken: c.CrewToken, body: map[string]string{"shipId": shipID}}, &ship); err != nil {
+	if err := c.call(request{path: "/fleet/ship", crewToken: c.CrewToken, body: map[string]string{"shipId": shipID}}, &ship); err != nil {
 		return "", err
 	}
 	if ship.OwnerShipID == nil {

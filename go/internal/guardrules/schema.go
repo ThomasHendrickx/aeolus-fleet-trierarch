@@ -11,7 +11,7 @@ import (
 )
 
 // These in-memory schemas mirror guard design section 4.1 and the section
-// 4.4 message. Common's guard-rules.ts contract is not published yet.
+// 4.4 message, including the grace range in common's guard-rules.ts.
 type schema func(json.RawMessage) bool
 
 func object(properties map[string]schema, required ...string) schema {
@@ -103,6 +103,10 @@ var (
 	messageSchema = object(map[string]schema{
 		"fleetId": nonempty, "pluginShipId": nonempty, "shipId": text(crew.IsShipID),
 		"settingsVersion": func(raw json.RawMessage) bool { var value int; return json.Unmarshal(raw, &value) == nil && value >= 1 },
-		"sets":            array(resolvedSet),
+		"oversightGraceSeconds": func(raw json.RawMessage) bool {
+			var value int
+			return json.Unmarshal(raw, &value) == nil && value >= 30 && value <= 86_400
+		},
+		"sets": array(resolvedSet),
 	}, "fleetId", "pluginShipId", "shipId", "settingsVersion", "sets")
 )

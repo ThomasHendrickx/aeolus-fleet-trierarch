@@ -12,7 +12,7 @@ func TestGuardCheckEnforcesThePushDestinationsDeliveredByThePlugin(t *testing.T)
 	machine, at, folder := aGuardedShip(t, "")
 	const fleet = "flt_01m3tb1zgr5h2ffee12xnch8sv"
 	const plugin = "shp_01m6jyczpnpp5c0vxh54c966cz"
-	payload := `{"fleetId":"` + fleet + `","pluginShipId":"` + plugin + `","shipId":"` + guardedShip + `","settingsVersion":3,
+	payload := `{"fleetId":"` + fleet + `","pluginShipId":"` + plugin + `","shipId":"` + guardedShip + `","settingsVersion":3,"oversightGraceSeconds":30,
 		"sets":[{"name":"stage","repository":"fleet/rules","commit":"8d41e07aa1","file":"stage.yaml","floor":false,
 		"rules":{"git":{"push":{"allow":[{"remote":"origin","branch":"run/*"}]}}}}]}`
 	keeper := guardrules.Keeper{
