@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // repliesPerRun is how many answers one run takes out of the plugin's store at most.
@@ -146,11 +147,29 @@ func (a *Approvals) apply(ship Ship, requestID string, change func(*Request)) bo
 	return isOpen
 }
 
-// fail keeps the request open, sent again on the next run, and says why it was not.
+// causeLimit is how long an asking failure's cause may be, in the UTF-16 units the fleet counts.
+const causeLimit = 500
+
+// fail keeps the request open, sent again on the next run, and reports why it was not, masked, in the crew status.
 func (a *Approvals) fail(ship Ship, request Request, cause error) {
 	failure := "asking its owner failed: " + cause.Error()
 	a.Log(fmt.Sprintf("%s (%s): %s", ship.Name, ship.ID, failure))
-	a.apply(ship, request.RequestID, func(open *Request) { open.Failure = failure })
+	reading := cutUnits(strings.TrimSpace(a.Mask(cause.Error())), causeLimit)
+	if reading == "" {
+		reading = "asking its owner failed"
+	}
+	err := a.update(ship.ID, func(state *State) bool {
+		at := slices.IndexFunc(state.Requests, func(open Request) bool { return open.RequestID == request.RequestID })
+		if at < 0 {
+			return false
+		}
+		state.Requests[at].Failure = failure
+		state.note(Problem{RequestID: request.RequestID, Kind: ProblemAskingFailed, At: a.Now(), Action: a.summary(request.Call), Trigger: request.Trigger, Cause: reading})
+		return true
+	})
+	if err != nil {
+		a.Log(err.Error())
+	}
 }
 
 func (a *Approvals) withdraw(ctx context.Context, ship Ship, questionID string) error {
@@ -252,25 +271,26 @@ func (a *Approvals) take(ctx context.Context, ship Ship, reply Reply) bool {
 		return false
 	}
 	if owner.Root != RootPerson {
+		a.notCounted(ship, request, reply, CheckRoot)
 		a.endNotAsked(ctx, ship, request)
 		return a.finish(ctx, ship, reply, true)
 	}
 	isAskedOfOwner := request.Question != nil && request.Question.OwnerID == owner.ShipID
 	if reply.SenderShipID != owner.ShipID || !isAskedOfOwner {
 		// Counted only from the owner whoami names now, the same owner the question went to (approval path 4.1, check 2).
-		a.notCounted(ship, "it is not from the ship's owner the question asked")
+		a.notCounted(ship, request, reply, CheckOwner)
 		if !isAskedOfOwner {
 			a.askAfresh(ctx, ship, request, owner)
 		}
 		return a.finish(ctx, ship, reply, false)
 	}
 	if given.Approval != nil && given.Approval.RequestID != request.RequestID {
-		a.notCounted(ship, "it answers another request")
+		a.notCounted(ship, request, reply, CheckQuestion)
 		return a.finish(ctx, ship, reply, false)
 	}
 	decidedBy, ok := decidedByOf(owner, given, ship.Name)
 	if !ok {
-		a.notCounted(ship, "who decided does not agree with the owner")
+		a.notCounted(ship, request, reply, CheckDecidedBy)
 		return a.finish(ctx, ship, reply, false)
 	}
 	how := ended{decidedBy: &decidedBy, chain: []string{ship.Name}, note: given.Note}
@@ -285,7 +305,8 @@ func (a *Approvals) take(ctx context.Context, ship Ship, reply Reply) bool {
 	case given.Option == 3 || given.Option == 0 && given.Note != "":
 		how.outcome = OutcomeDenied
 	default:
-		a.notCounted(ship, "it names no option of the request")
+		// An answer naming no option of the request is not an answer to its question.
+		a.notCounted(ship, request, reply, CheckQuestion)
 		return a.finish(ctx, ship, reply, false)
 	}
 	a.end(ship, request, how)
@@ -293,8 +314,17 @@ func (a *Approvals) take(ctx context.Context, ship Ship, reply Reply) bool {
 	return a.finish(ctx, ship, reply, true)
 }
 
-func (a *Approvals) notCounted(ship Ship, why string) {
-	a.Log(fmt.Sprintf("%s (%s): answer not counted: %s", ship.Name, ship.ID, why))
+// notCounted reports the answer not counted in the crew status by the check it failed and its message, never its sender (approval-problems,
+// A4 and A5).
+func (a *Approvals) notCounted(ship Ship, request Request, reply Reply, check string) {
+	a.Log(fmt.Sprintf("%s (%s): answer %s not counted: it failed the %s check", ship.Name, ship.ID, reply.MessageID, check))
+	err := a.update(ship.ID, func(state *State) bool {
+		state.note(Problem{RequestID: request.RequestID, Kind: ProblemAnswerNotCounted, At: a.Now(), Action: a.summary(request.Call), Trigger: request.Trigger, Cause: check, MessageID: reply.MessageID})
+		return true
+	})
+	if err != nil {
+		a.Log(err.Error())
+	}
 }
 
 // finish acknowledges the answer, taken or left for ordinary hand-over; false when it could not, so the run reads no further.

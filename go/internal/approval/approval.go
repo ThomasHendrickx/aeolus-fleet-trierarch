@@ -41,6 +41,23 @@ const (
 // recentMax is how many decided requests a ship keeps for its crew status.
 const recentMax = 20
 
+// problemsMax is how many approval problems a ship keeps for its crew status.
+const problemsMax = 20
+
+// The kinds of an approval problem (aeolus-fleet docs/design/approval-problems, A1).
+const (
+	ProblemAskingFailed     = "asking-failed"
+	ProblemAnswerNotCounted = "answer-not-counted"
+)
+
+// The approval path 4.1 check an answer not counted failed, as its problem's cause (approval-problems, A4).
+const (
+	CheckQuestion  = "question"
+	CheckOwner     = "owner"
+	CheckRoot      = "root"
+	CheckDecidedBy = "decided-by"
+)
+
 // Call is one exact action of a session: the harness, the tool and its whole, unmasked input.
 type Call struct {
 	Harness string          `json:"harness"`
@@ -115,7 +132,7 @@ type Question struct {
 
 // Reply is an answer still in the plugin's store, not handed to the session.
 type Reply struct {
-	DeliveryID, SenderShipID, SenderName, InReplyTo, Payload string
+	DeliveryID, MessageID, SenderShipID, SenderName, InReplyTo, Payload string
 }
 
 // Asker reaches the owner through the plugin's scripts only.
@@ -145,6 +162,8 @@ type State struct {
 	Grants    []Grant   `json:"grants,omitempty"`
 	Lines     []string  `json:"lines,omitempty"`
 	Recent    []Recent  `json:"recent,omitempty"`
+	// Problems are the last 20 asking failures and answers not counted, newest first, kept after their request moves on.
+	Problems []Problem `json:"problems,omitempty"`
 	// Revision counts every change to what the crew status shows.
 	Revision int `json:"revision,omitempty"`
 }
@@ -183,6 +202,22 @@ type Recent struct {
 	Outcome   string     `json:"outcome"`
 	DecidedBy *DecidedBy `json:"decidedBy"`
 	Chain     []string   `json:"chain"`
+}
+
+// Problem is an approval that could not go on while its request stayed open: one per request and kind, with the first and latest time,
+// how often, and the latest cause (approval-problems, A3). It names no ship or person (A5).
+type Problem struct {
+	RequestID string    `json:"requestId"`
+	Kind      string    `json:"kind"`
+	At        time.Time `json:"at"`
+	FirstAt   time.Time `json:"firstAt"`
+	Count     int       `json:"count"`
+	Action    string    `json:"action"`
+	Trigger   Trigger   `json:"trigger"`
+	// Cause is the masked reading of an asking failure, or the failed check of an answer not counted.
+	Cause string `json:"cause"`
+	// MessageID is the answer not counted; none for an asking failure.
+	MessageID string `json:"messageId,omitempty"`
 }
 
 // Approvals is the approval check and the asking behind it, for every ship of this trierarch.
@@ -306,6 +341,22 @@ func (s *State) record(recent Recent) {
 	s.Recent = append(s.Recent, recent)
 	if len(s.Recent) > recentMax {
 		s.Recent = s.Recent[len(s.Recent)-recentMax:]
+	}
+	s.Revision++
+}
+
+// note keeps a problem newest first: it updates the request's entry of its kind, counting it again from its first time, or adds one, the
+// last 20 kept.
+func (s *State) note(problem Problem) {
+	problem.Count, problem.FirstAt = 1, problem.At
+	at := slices.IndexFunc(s.Problems, func(kept Problem) bool { return kept.RequestID == problem.RequestID && kept.Kind == problem.Kind })
+	if at >= 0 {
+		problem.Count, problem.FirstAt = s.Problems[at].Count+1, s.Problems[at].FirstAt
+		s.Problems = slices.Delete(s.Problems, at, at+1)
+	}
+	s.Problems = append([]Problem{problem}, s.Problems...)
+	if len(s.Problems) > problemsMax {
+		s.Problems = s.Problems[:problemsMax]
 	}
 	s.Revision++
 }

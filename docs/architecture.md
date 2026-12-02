@@ -251,7 +251,7 @@ answers, in this order:
    `asked your owner; a yes lets you retry this exact action`.
 
 A ship's approvals (its open requests, its grants, the lines its session is to
-be told and its last 20 outcomes) live in `approvals/approvals.json` in its
+be told, its last 20 outcomes and its last 20 problems) live in `approvals/approvals.json` in its
 guard folder: outside the worktree, kept across restarts, and protected as the
 guard's own state is. Nothing expires by time.
 
@@ -294,7 +294,15 @@ action.` (or `for this session`), `Your owner denied: <action>. <note>`, or
 `No person at the root of this ship's owner chain: <action> was not asked.`
 Each send and each counted answer is the session's `asked` or `answered`
 activity with the tool's name, and every running crew status states
-`approvals`: the open count and the last 20 outcomes. When the ship is
+`approvals` (core 0.52.0): the open count, the last 20 outcomes, and the last
+20 problems, newest first and kept after their request moves on. A problem is
+`asking-failed` when a send or the `whoami` before it fails, its cause the
+trierarch's reading masked and cut at 500 characters, or `answer-not-counted`
+when an answer fails a check, its cause the check (`question`, which an answer
+naming no option fails too, `owner`, `root` or `decided-by`) and its
+`messageId` the answer's; no problem names a ship or a person. A request keeps
+one entry per kind: `at` the latest time, `firstAt` the first, `count` how
+often, and the latest cause. When the ship is
 released or its request given back, every question that may have reached the
 owner is withdrawn, a send whose answer was lost too, and every grant removed,
 while its identity still holds; a withdrawal that fails keeps its request and

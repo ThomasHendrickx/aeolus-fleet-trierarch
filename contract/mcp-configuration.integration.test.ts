@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { approvalsStatusSchema, idSchema, questionSchema, type ShipId } from '@aeolus-fleet/common';
+import { approvalsStatusSchema, idSchema, questionSchema, type ApprovalProblem, type ShipId } from '@aeolus-fleet/common';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { newKey, unwrap, type ShipCaller } from '@aeolus-fleet/core/testing';
@@ -166,7 +166,7 @@ async function aPermissionCall(permission: { url: string; headers: Record<string
 }
 
 /** The approval problems core stored with the ship's crew status, as its schema reads them; none while it holds none. */
-async function problemsOf(scout: ShipId): Promise<readonly unknown[]> {
+async function problemsOf(scout: ShipId): Promise<readonly ApprovalProblem[]> {
   const stored = await fleet.database.crewRequest.findUnique({ where: { shipId: scout }, select: { approvals: true } });
   return approvalsStatusSchema.safeParse(stored?.approvals).data?.problems ?? [];
 }
@@ -212,7 +212,7 @@ describe('the approval check behind the permission tool', () => {
     const rejected = await answer(stranger, 'agent');
     await expect.poll(() => session.turns().some(({ context }) => context.includes('stranger answer')), { timeout: ANSWERED_WITHIN_MS }).toBe(true);
     expect(await fleet.deliveryStateOf(rejected)).not.toBe('pending');
-    await expect.poll(() => problemsOf(scout), { timeout: ANSWERED_WITHIN_MS }).toEqual([{ kind: 'answer-not-counted', at: expect.any(String), firstAt: expect.any(String), count: 1, action: 'Run `npm ci`', trigger: { kind: 'harness-permission' }, cause: 'owner', messageId: rejected }]);
+    await expect.poll(async () => (await problemsOf(scout)).map(({ at, firstAt, ...problem }) => ({ ...problem, isFirst: at === firstAt })), { timeout: ANSWERED_WITHIN_MS }).toEqual([{ kind: 'answer-not-counted', isFirst: true, count: 1, action: 'Run `npm ci`', trigger: { kind: 'harness-permission' }, cause: 'owner', messageId: rejected }]);
     const accepted = await answer(owner, 'person');
 
     await expect.poll(() => fleet.deliveryStateOf(accepted), { timeout: ANSWERED_WITHIN_MS }).toBe('handled');

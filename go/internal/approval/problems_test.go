@@ -139,8 +139,10 @@ func TestAnAnswerWhenTheRootIsNowArgoIsReportedNotCountedForTheRoot(t *testing.T
 	f.check(t, aBashCall("rm -rf build"))
 	f.run(t)
 	question := f.asker.lastAsked(t)
-	f.owners.owner.Root = RootArgo
 	f.asker.answer(question, anOwnerID, answerOf(question, 1))
+	argo := aPersonOwner()
+	argo.Root = RootArgo
+	f.owners.queue = []Owner{aPersonOwner(), argo}
 	f.run(t)
 	status, _ := f.approvals.Status(aShipID)
 	if len(status.Problems) != 1 || status.Problems[0].Kind != "answer-not-counted" || status.Problems[0].Cause != "root" {

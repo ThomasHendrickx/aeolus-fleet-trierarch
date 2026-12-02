@@ -56,10 +56,15 @@ type fakeOwners struct {
 	owner Owner
 	err   error
 	reads int
+	// queue is what whoami answers at its next reads, one each, as the owner chain changes between two reads; the last stays.
+	queue []Owner
 }
 
 func (o *fakeOwners) Whoami(context.Context, string) (Owner, error) {
 	o.reads++
+	if len(o.queue) > 0 {
+		o.owner, o.queue = o.queue[0], o.queue[1:]
+	}
 	return o.owner, o.err
 }
 
@@ -75,12 +80,12 @@ type asked struct {
 
 // fakeAsker stands in for the plugin's scripts: asks, withdrawals, the handed task and the answers in its store.
 type fakeAsker struct {
-	task      Task
-	asks      []asked
-	failAsks  int
+	task     Task
+	asks     []asked
+	failAsks int
 	// askFailure is what a failing ask answers; the fleet not answering when unset.
 	askFailure error
-	withdrawn []string
+	withdrawn  []string
 	// failWithdraws is how many withdrawals fail before one goes through.
 	failWithdraws int
 	replies       []Reply
