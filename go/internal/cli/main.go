@@ -88,6 +88,8 @@ type Machine struct {
 	// NewPass is one pass of the run loop, with the crew file and configuration run read; the pass is given the run's context, which ends as it stops, and told whether the fleet's key is cut off, which the trierarch's own report says.
 	NewPass   func(at paths.Paths, kept crew.File, configuration config.Configuration) (func(ctx context.Context, isKeyCutOff bool) error, error)
 	PassEvery time.Duration
+	// After is the wait between two passes, started when a pass ends; none is time.After. A test injects it to see the wait asked for without waiting.
+	After func(wait time.Duration) <-chan time.Time
 	// InitStableFor is how long init waits for the service to keep one process; none is timings.InitStability.
 	InitStableFor time.Duration
 	// OwnShip is the trierarch's own ship at the fleet, which run receives for beside the passes; none when nil.
@@ -577,6 +579,10 @@ func run(at paths.Paths, machine Machine) (answer, error) {
 		}
 		loop.Run(stopped)
 	}()
+	after := machine.After
+	if after == nil {
+		after = time.After
+	}
 	for {
 		if err := pass(stopped, isKeyCutOff.Load()); err != nil {
 			machine.Log("the pass failed: " + err.Error())
@@ -587,7 +593,7 @@ func run(at paths.Paths, machine Machine) (answer, error) {
 			done()
 			<-received
 			return answer{data: map[string]bool{"stopped": true}, text: "aeolus-trierarch stopped."}, nil
-		case <-time.After(machine.PassEvery):
+		case <-after(machine.PassEvery):
 		}
 	}
 }
