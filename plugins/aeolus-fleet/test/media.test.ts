@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -34,7 +35,7 @@ interface MediaCall {
 }
 
 /** What the stub answers: JSON, or a file's bytes with its content type. */
-type MediaAnswer = { status: number; json: unknown } | { status: 200; file: Buffer; contentType: string };
+type MediaAnswer = { status: number; json: unknown } | { status: 200; file: Buffer; contentType: string; isBrokenOff?: boolean };
 
 interface MediaStub {
   url: string;
@@ -75,6 +76,11 @@ async function startMediaStub(answers: readonly MediaAnswer[], socket?: string):
       const answer = answers[Math.min(calls.length - 1, answers.length - 1)] ?? { status: 500, json: {} };
       if ('file' in answer) {
         response.writeHead(200, { 'content-type': answer.contentType, 'content-length': String(answer.file.length), 'content-disposition': 'attachment' });
+        if (answer.isBrokenOff === true) {
+          // The connection breaks mid-fetch: half the stated bytes, then no more.
+          response.write(answer.file.subarray(0, answer.file.length / 2), () => response.destroy());
+          return;
+        }
         response.end(answer.file);
         return;
       }
@@ -200,27 +206,29 @@ describe('aeolus-fleet putMedia', () => {
     expect(fleet.calls[0]?.mediaName).toBe('login%20page%3A%20caf%C3%A9%20100%25.png');
   });
 
-  it('puts the same file, type and name with the same key, so a put made again stores it once', async () => {
+  it('puts without a key with a new random one each time, never one made from the file, so a copy of the fleet confirms no guessed sealed file (R5)', async () => {
     fleet = await crewedAt([stored]);
     const file = aFileInTheFolder('login.png');
+    const fileDigest = createHash('sha256').update(IMAGE).digest('hex');
 
     await run('aeolus-fleet.sh', { args: ['putMedia', file, 'image/png', 'login.png'] });
     await run('aeolus-fleet.sh', { args: ['putMedia', file, 'image/png', 'login.png'] });
 
-    expect(fleet.calls[1]?.idempotencyKey).toBe(fleet.calls[0]?.idempotencyKey);
+    const [first = '', again = ''] = fleet.calls.map((call) => call.idempotencyKey ?? '');
+    expect(first).toMatch(/^media-[0-9a-f]{32}$/);
+    expect(again).toMatch(/^media-[0-9a-f]{32}$/);
+    expect(again).not.toBe(first);
+    expect(fileDigest).not.toContain(first.slice('media-'.length, 'media-'.length + 16));
   });
 
-  it('puts other bytes, another type or another name with another key', async () => {
+  it('puts the same file again with the key it is given, so a put made again on purpose stores it once', async () => {
     fleet = await crewedAt([stored]);
     const file = aFileInTheFolder('login.png');
-    const other = aFileInTheFolder('other.png', Buffer.from('other bytes'));
 
-    await run('aeolus-fleet.sh', { args: ['putMedia', file, 'image/png', 'login.png'] });
-    await run('aeolus-fleet.sh', { args: ['putMedia', other, 'image/png', 'login.png'] });
-    await run('aeolus-fleet.sh', { args: ['putMedia', file, 'image/jpeg', 'login.png'] });
-    await run('aeolus-fleet.sh', { args: ['putMedia', file, 'image/png', 'login-2.png'] });
+    await run('aeolus-fleet.sh', { args: ['putMedia', file, 'image/png', 'login.png', 'screenshot-1'] });
+    await run('aeolus-fleet.sh', { args: ['putMedia', file, 'image/png', 'login.png', 'screenshot-1'] });
 
-    expect(new Set(fleet.calls.map((call) => call.idempotencyKey)).size).toBe(4);
+    expect(fleet.calls.map((call) => call.idempotencyKey)).toEqual(['screenshot-1', 'screenshot-1']);
   });
 
   it('puts with the key it is given', async () => {
@@ -313,6 +321,21 @@ describe('aeolus-fleet media', () => {
     expect(result.status).toBe(1);
     expect(result.stdout).toBe('aeolus: the fleet refused media: MEDIA_NOT_FOUND: No such media file for this message\n');
     expect(readdirSync(folder)).toEqual([]);
+  });
+
+  it('keeps no part of a file whose fetch broke off, exits 6 as for no answer, and a fetch made again then stores it whole (A23)', async () => {
+    fleet = await crewedAt([{ ...theFile, isBrokenOff: true }, theFile]);
+
+    const broken = await run('aeolus-fleet.sh', { args: ['media', MESSAGE_ID, MEDIA_ID, 'login.png'] });
+
+    expect(broken.status).toBe(6);
+    expect(readdirSync(folder)).toEqual([]);
+
+    const again = await run('aeolus-fleet.sh', { args: ['media', MESSAGE_ID, MEDIA_ID, 'login.png'] });
+
+    expect(again.status).toBe(0);
+    expect(readFileSync(join(folder, 'login.png')).equals(IMAGE)).toBe(true);
+    expect(readdirSync(folder)).toEqual(['login.png']);
   });
 
   it('fetches again while the fleet is busy', async () => {
