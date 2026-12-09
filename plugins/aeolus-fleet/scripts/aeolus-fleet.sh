@@ -176,8 +176,11 @@ percent_encode() {
 }
 
 # A put's arguments: <file> <content type> [<name>] [<idempotency key>]. The
-# file goes as the body, its length as stated; without a key, the key is made
-# from the type, the name and the bytes, so a put made again stores it once.
+# file goes as the body, its length as stated. Without a key, a random one: the
+# fleet keeps the key, so one made from the file would let a copy of the
+# database confirm a guessed sealed file (media design R5). A put made again
+# by this call while the fleet is busy keeps it; to put again on purpose and
+# store once, give the key.
 put_media() {
   { [ "$#" -ge 2 ] && [ "$#" -le 4 ]; } || usage
   local file="$1" content_type="$2" name="${3:-}" key="${4:-}"
@@ -189,7 +192,7 @@ put_media() {
     echo "aeolus: no file to read at ${file}" >&2
     exit 2
   fi
-  [ -n "$key" ] || key="media-$({ printf '%s\n%s\n' "$content_type" "$name"; cat "$file"; } | aeolus_sha256)"
+  [ -n "$key" ] || key="media-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
   curl_args=(-H "content-type: ${content_type}" -H "idempotency-key: ${key}" --data-binary "@${file}")
   [ -z "$name" ] || curl_args+=(-H "aeolus-media-name: $(percent_encode "$name")")
 }

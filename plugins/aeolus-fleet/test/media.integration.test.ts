@@ -143,13 +143,13 @@ describe('the plugin on a real fleet: one agent ship hands another an image (med
     expect(readFileSync(join(receiver.folder, 'screen.png')).equals(IMAGE)).toBe(true);
   });
 
-  it('puts the same file again with the same key and gets the same media file', async () => {
+  it('puts the same file again with the key it is given and gets the same media file', async () => {
     const sender = aSession();
     expect((await fleetCall(sender, { args: ['register', fleetUrl, scoutId, scoutSecret, 'DEVICE'] })).status).toBe(0);
     writeFileSync(join(sender.folder, 'failing-screen.png'), IMAGE);
 
-    const first = await fleetCall(sender, { args: ['putMedia', 'failing-screen.png', 'image/png'] });
-    const again = await fleetCall(sender, { args: ['putMedia', 'failing-screen.png', 'image/png'] });
+    const first = await fleetCall(sender, { args: ['putMedia', 'failing-screen.png', 'image/png', '', 'failing-screen-1'] });
+    const again = await fleetCall(sender, { args: ['putMedia', 'failing-screen.png', 'image/png', '', 'failing-screen-1'] });
 
     expect(again.status, again.stdout).toBe(0);
     expect(again.stdout).toBe(first.stdout);
