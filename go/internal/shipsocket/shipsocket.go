@@ -3,10 +3,10 @@
 // come over a Unix socket of its ship's own, `<root>/<ship id>/fleet.sock`,
 // in a folder only the trierarch's user opens. The trierarch adds the ship's
 // crew token, read at each call so a new crew reaches the same socket, and
-// forwards the call unchanged; the fleet's answer goes back unchanged as it arrives (a stream too, with no timeout on the whole call), a 503
+// forwards the call unchanged, a put's file streamed as it arrives; the fleet's answer goes back unchanged as it arrives (a stream too, with no timeout on the whole call), a 503
 // included. It answers only a caller the caller check allows, and checks
 // only the path (the ship API, the fleet API and the ship protocol, never
-// register or deregister) and the size: core decides each fleet call by the
+// register or deregister) and the size of a call other than a put: core decides each fleet call by the
 // ship's scopes and reach (decision 0057). It logs one line per call, with
 // a refusal's code and reason but no other body fields. It queues nothing: when the fleet gives no answer, the session
 // gets none either.
@@ -36,6 +36,13 @@ import (
 
 // MaxBytes is the most a call's body may hold: a 256 KB payload with the JSON around it (aeolus-fleet decision 0006).
 const MaxBytes = 320 * 1024
+
+// putMedia is the one call whose body is a file's bytes (aeolus-fleet decision 0076): streamed to the fleet, never read whole here,
+// so it takes no bound of its own and the fleet refuses a file over its limit by the length the call states.
+const putMedia = "/api/v1/ship/putMedia"
+
+// forwardedHeaders are what a call states besides its body and type: a put's key and name.
+var forwardedHeaders = []string{"Idempotency-Key", "Aeolus-Media-Name"}
 
 // protocol is the ship protocol, which a session reads at each start (`aeolus-fleet.sh protocol`).
 const protocol = "/api/v1/openapi.json"
@@ -197,27 +204,41 @@ func (s *Sockets) handle(shipID string, w http.ResponseWriter, r *http.Request) 
 		said("403")
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, MaxBytes+1))
-	if err != nil {
-		// The call did not arrive whole: none forwarded, no answer, never a 200.
-		closeWithoutAnswer(w)
-		said("no body")
-		return
-	}
-	if len(body) > MaxBytes {
-		refuse(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("A call is at most %d bytes", MaxBytes))
-		said("413")
-		return
-	}
 	var forwarded io.Reader
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		forwarded = bytes.NewReader(body)
+	length := int64(-1)
+	if r.Method == http.MethodPost && r.URL.Path == putMedia {
+		// A body that ends before its stated length fails the fleet call, so the session gets no answer.
+		forwarded, length = r.Body, r.ContentLength
+	} else {
+		body, err := io.ReadAll(io.LimitReader(r.Body, MaxBytes+1))
+		if err != nil {
+			// The call did not arrive whole: none forwarded, no answer, never a 200.
+			closeWithoutAnswer(w)
+			said("no body")
+			return
+		}
+		if len(body) > MaxBytes {
+			refuse(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("A call is at most %d bytes", MaxBytes))
+			said("413")
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			forwarded = bytes.NewReader(body)
+		}
 	}
 	call, err := http.NewRequestWithContext(r.Context(), r.Method, strings.TrimSuffix(s.options.FleetURL, "/")+path, forwarded)
 	if err != nil {
 		refuse(w, http.StatusForbidden, err.Error())
 		said("403")
 		return
+	}
+	if length >= 0 {
+		call.ContentLength = length
+	}
+	for _, name := range forwardedHeaders {
+		if value := r.Header.Get(name); value != "" {
+			call.Header.Set(name, value)
+		}
 	}
 	crewToken := s.options.CrewTokenOf(shipID)
 	if crewToken != "" {

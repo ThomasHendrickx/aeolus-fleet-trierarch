@@ -11,6 +11,10 @@
 #   aeolus-fleet.sh receive|send|ask|report|inbox|setStatement [<json input>|-]   - reads the input from stdin
 #   aeolus-fleet.sh ack|pong <deliveryId>
 #   aeolus-fleet.sh delivery <deliveryId>   - a delivery the crew acknowledged, read again whole (#342)
+#   aeolus-fleet.sh putMedia <file> <contentType> [<name>] [<idempotencyKey>]
+#       - puts a file in the fleet for a message to name; prints {"mediaId":...}
+#   aeolus-fleet.sh media <messageId> <mediaId> <path>
+#       - fetches a file a message names to a path that holds none; prints {"path","contentType","bytes"}
 #   aeolus-fleet.sh openMeeting|openCall|ackMeetingUpTo|meeting|requestMic|withdrawMicRequest|releaseMic|giveMic|takeMic|setMicPattern
 #     |addToMeeting|leaveMeeting|rejoinMeeting|revokeFromMeeting|transferMeeting|nameModerator|endMeeting
 #       [<json input>|-]   - a meeting's calls (decision 0061), reading the input from stdin with -
@@ -46,7 +50,7 @@ MAX_SECONDS="${AEOLUS_CALL_MAX_SECONDS:-60}"
 BUSY_WAITS="${AEOLUS_BUSY_WAITS:-1 2 4 8}"
 
 usage() {
-  echo "usage: aeolus-fleet.sh register|receive|ack|pong|send|report|inbox|setStatement|whoami|reportLog|discover|deregister|protocol|pushReceive|handed|handled|notHandled|turn|openMeeting|meeting|requestMic|withdrawMicRequest|releaseMic|giveMic|takeMic|setMicPattern|addToMeeting|leaveMeeting|rejoinMeeting|revokeFromMeeting|transferMeeting|nameModerator|endMeeting|openCall|ackMeetingUpTo ..." >&2
+  echo "usage: aeolus-fleet.sh register|receive|ack|pong|send|putMedia|media|report|inbox|setStatement|whoami|reportLog|discover|deregister|protocol|pushReceive|handed|handled|notHandled|turn|openMeeting|meeting|requestMic|withdrawMicRequest|releaseMic|giveMic|takeMic|setMicPattern|addToMeeting|leaveMeeting|rejoinMeeting|revokeFromMeeting|transferMeeting|nameModerator|endMeeting|openCall|ackMeetingUpTo ..." >&2
   exit 2
 }
 
@@ -76,9 +80,16 @@ fleet_busy() {
 # A folder a trierarch crews calls over its ship's socket (decision 0026),
 # with no bearer: the trierarch adds the crew token and hands back the fleet's
 # answer unchanged. Any other calls the fleet with its own crew token.
+#
+# A put or a fetch sets more of the call: curl_args, more arguments for curl
+# (a put's body and headers); answer_file, where curl writes the fleet's
+# answer (a fetched file), read back as the body when it is a refusal; and
+# write_out, what curl prints before the status (a fetch's content type).
 call_fleet_once() {
   local method="$1" path="$2" token="$3" input="$4" answer transfer_status
-  local args=(-sS --max-time "$MAX_SECONDS" -w '\n%{http_code}' -X "$method")
+  local args=(-sS --max-time "$MAX_SECONDS" -w "${write_out:-}"'\n%{http_code}' -X "$method")
+  [ -z "${answer_file:-}" ] || args+=(-o "$answer_file")
+  args+=(${curl_args[@]+"${curl_args[@]}"})
   if [ -n "${socket:-}" ]; then
     args+=(--unix-socket "$socket" "http://trierarch${path}")
   else
@@ -89,6 +100,9 @@ call_fleet_once() {
   transfer_status=$?
   status="$(printf '%s' "$answer" | tail -n 1)"
   body="$(printf '%s' "$answer" | sed '$d')"
+  if [ -n "${answer_file:-}" ] && [ "$status" != 200 ]; then
+    body="$(cat "$answer_file" 2>/dev/null)"
+  fi
   # A status or even a whole JSON value may precede a broken transfer. Never
   # accept it or retry it as a busy refusal: the call may already be stored.
   if [ "$transfer_status" -ne 0 ] || [ -z "$status" ] || [ "$status" = 000 ]; then
@@ -146,6 +160,60 @@ json_unescape() {
     }
     printf "%s", out
   }'
+}
+
+# Text as a header value takes it: each byte but the unreserved ones as %XX, so UTF-8 too.
+percent_encode() {
+  local LC_ALL=C text="$1" out="" char i
+  for ((i = 0; i < ${#text}; i++)); do
+    char="${text:i:1}"
+    case "$char" in
+      [A-Za-z0-9._~-]) out+="$char" ;;
+      *) out+="$(printf '%%%02X' "'$char")" ;;
+    esac
+  done
+  printf '%s' "$out"
+}
+
+# A put's arguments: <file> <content type> [<name>] [<idempotency key>]. The
+# file goes as the body, its length as stated. Without a key, a random one: the
+# fleet keeps the key, so one made from the file would let a copy of the
+# database confirm a guessed sealed file (media design R5). A put made again
+# by this call while the fleet is busy keeps it; to put again on purpose and
+# store once, give the key.
+put_media() {
+  { [ "$#" -ge 2 ] && [ "$#" -le 4 ]; } || usage
+  local file="$1" content_type="$2" name="${3:-}" key="${4:-}"
+  case "${content_type}${key}" in
+    *[[:cntrl:]]*) echo "aeolus: a content type or key holds no control characters" >&2; exit 2 ;;
+  esac
+  [ -n "$content_type" ] || usage
+  if [ ! -f "$file" ] || [ ! -r "$file" ]; then
+    echo "aeolus: no file to read at ${file}" >&2
+    exit 2
+  fi
+  [ -n "$key" ] || key="media-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+  curl_args=(-H "content-type: ${content_type}" -H "idempotency-key: ${key}" --data-binary "@${file}")
+  [ -z "$name" ] || curl_args+=(-H "aeolus-media-name: $(percent_encode "$name")")
+}
+
+# A fetch's arguments: <message id> <media id> <path>. The answer goes to a
+# file beside the path, moved there only once it is whole; a refusal leaves none.
+fetch_media() {
+  [ "$#" -eq 3 ] || usage
+  media_path="$3"
+  if [ -e "$media_path" ] || [ -L "$media_path" ]; then
+    echo "aeolus: ${media_path} holds a file already; fetch into another path" >&2
+    exit 2
+  fi
+  if [ ! -d "$(dirname "$media_path")" ]; then
+    echo "aeolus: no folder for ${media_path}" >&2
+    exit 2
+  fi
+  answer_file="$(mktemp "$(dirname "$media_path")/.aeolus-media.XXXXXX")" || exit 2
+  trap 'rm -f "$answer_file"' EXIT
+  write_out='%{content_type}'
+  input="{\"messageId\":\"$(aeolus_json_escape "$1")\",\"mediaId\":\"$(aeolus_json_escape "$2")\"}"
 }
 
 register() {
@@ -228,6 +296,17 @@ case "$command" in
     input="{\"deliveryId\":\"$(aeolus_json_escape "$2")\"${3:+,\"reason\":\"$(aeolus_json_escape "$3")\"}}"
     method=POST
     ;;
+  putMedia)
+    shift
+    put_media "$@"
+    input=""
+    method=POST
+    ;;
+  media)
+    shift
+    fetch_media "$@"
+    method=POST
+    ;;
   whoami|reportLog|discover)
     input=""
     method=GET
@@ -266,6 +345,12 @@ if lease_ended && [ -n "$current" ] && [ "$current" != "$token" ]; then
   call_fleet "$method" "/api/v1/ship/${command}" "$token" "$input"
 fi
 [ "$status" = 200 ] || refused "$command" "$token"
+# A fetched file is whole: it goes to its path, and the call says where.
+if [ "$command" = media ]; then
+  mv "$answer_file" "$media_path" || exit 2
+  printf '{"path":"%s","contentType":"%s","bytes":%s}\n' "$(aeolus_json_escape "$media_path")" "$(aeolus_json_escape "$body")" "$(wc -c <"$media_path" | tr -d ' ')"
+  exit 0
+fi
 # A ping the watcher handed over is handled once pong answered it.
 [ "$command" != pong ] || aeolus_store_ponged "$2"
 # What receive answers goes through the approval path as the push receive's

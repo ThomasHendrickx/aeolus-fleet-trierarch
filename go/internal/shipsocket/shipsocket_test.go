@@ -627,3 +627,86 @@ func TestAnOlderShipsSocketFolderGoesOnItsClose(t *testing.T) {
 		t.Fatalf("its folder stayed: %v", err)
 	}
 }
+
+// aPutReceiver is a stand-in fleet that keeps what a put reached it with and answers its media id.
+type aPutReceiver struct {
+	server *httptest.Server
+	mutex  sync.Mutex
+	got    []http.Header
+	bodies [][]byte
+	sizes  []int64
+}
+
+func aFleetTakingPuts(t *testing.T) *aPutReceiver {
+	t.Helper()
+	fleet := &aPutReceiver{}
+	fleet.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		fleet.mutex.Lock()
+		fleet.got = append(fleet.got, r.Header.Clone())
+		fleet.bodies = append(fleet.bodies, body)
+		fleet.sizes = append(fleet.sizes, r.ContentLength)
+		fleet.mutex.Unlock()
+		if err != nil {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"mediaId":"med_01m3tbfspe96yf1rnr4ank9h1e"}`))
+	}))
+	t.Cleanup(fleet.server.Close)
+	return fleet
+}
+
+func TestAPutGoesToTheFleetWithItsBytesLengthKeyAndNamePastTheBoundOfACall(t *testing.T) {
+	fleet := aFleetTakingPuts(t)
+	token := "aeolus_ct_v1_scout"
+	socket := opened(t, someSockets(t, fleet.server.URL, &token, false))
+	image := bytes.Repeat([]byte{0x89, 0x00, 0xff, '\n'}, 2*MaxBytes/4)
+	request, _ := http.NewRequest(http.MethodPost, "http://ship/api/v1/ship/putMedia", bytes.NewReader(image))
+	request.Header.Set("Content-Type", "image/png")
+	request.Header.Set("Idempotency-Key", "screenshot-1")
+	request.Header.Set("Aeolus-Media-Name", "login%20page.png")
+
+	response, err := over(socket).Do(request)
+	if err != nil {
+		t.Fatalf("POST putMedia: %v", err)
+	}
+	defer response.Body.Close()
+	answer, _ := io.ReadAll(response.Body)
+
+	if response.StatusCode != 200 || string(answer) != `{"mediaId":"med_01m3tbfspe96yf1rnr4ank9h1e"}` {
+		t.Fatalf("answer = %d %s, want the fleet's media id", response.StatusCode, answer)
+	}
+	fleet.mutex.Lock()
+	defer fleet.mutex.Unlock()
+	if len(fleet.got) != 1 {
+		t.Fatalf("the fleet was called %d times, want once", len(fleet.got))
+	}
+	header := fleet.got[0]
+	if header.Get("Authorization") != "Bearer aeolus_ct_v1_scout" || header.Get("Content-Type") != "image/png" || header.Get("Idempotency-Key") != "screenshot-1" || header.Get("Aeolus-Media-Name") != "login%20page.png" {
+		t.Fatalf("the fleet got headers %v, want the crew token, the type, the key and the name", header)
+	}
+	if fleet.sizes[0] != int64(len(image)) || !bytes.Equal(fleet.bodies[0], image) {
+		t.Fatalf("the fleet got %d bytes stated as %d, want the %d bytes of the file", len(fleet.bodies[0]), fleet.sizes[0], len(image))
+	}
+}
+
+func TestAPutBodyThatEndsBeforeItsContentLengthIsAnsweredNoSuccess(t *testing.T) {
+	fleet := aFleetTakingPuts(t)
+	token := "aeolus_ct_v1_scout"
+	socket := opened(t, someSockets(t, fleet.server.URL, &token, false))
+	connection, err := net.Dial("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	_ = connection.SetDeadline(time.Now().Add(5 * time.Second))
+
+	_, _ = connection.Write([]byte("POST /api/v1/ship/putMedia HTTP/1.1\r\nHost: ship\r\nContent-Type: image/png\r\nIdempotency-Key: k\r\nContent-Length: 50\r\n\r\n\x89PNG"))
+	_ = connection.(*net.UnixConn).CloseWrite()
+	answered, _ := io.ReadAll(connection)
+
+	if strings.HasPrefix(string(answered), "HTTP/1.1 2") {
+		t.Fatalf("the ship got %q, want no success", answered)
+	}
+}

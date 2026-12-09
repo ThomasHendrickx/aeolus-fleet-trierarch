@@ -46,3 +46,9 @@ func TestTheMinimumCoreVersionTakesApprovalProblems(t *testing.T) {
 		t.Fatalf("the crew status approvals take problems from core 0.52.0, got minimum %s", MinimumCoreVersion)
 	}
 }
+
+func TestTheMinimumCoreVersionPutsAndFetchesMedia(t *testing.T) {
+	if slices.Compare(versionOf(MinimumCoreVersion), []int{0, 54, 0}) < 0 {
+		t.Fatalf("the plugin's putMedia and media calls need core 0.54.0, got minimum %s", MinimumCoreVersion)
+	}
+}
