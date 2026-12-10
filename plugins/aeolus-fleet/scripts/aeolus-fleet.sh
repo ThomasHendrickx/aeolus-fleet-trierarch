@@ -164,12 +164,14 @@ json_unescape() {
 
 # Text as a header value takes it: each byte but the unreserved ones as %XX, so UTF-8 too.
 percent_encode() {
-  local LC_ALL=C text="$1" out="" char i
+  local LC_ALL=C text="$1" out="" char code i
   for ((i = 0; i < ${#text}; i++)); do
     char="${text:i:1}"
     case "$char" in
       [A-Za-z0-9._~-]) out+="$char" ;;
-      *) out+="$(printf '%%%02X' "'$char")" ;;
+      # macOS bash 3.2 gives a byte of 0x80 or over as a negative number (a
+      # signed char): kept to one byte, it encodes the same as on bash 5.
+      *) code="$(printf '%d' "'$char")"; out+="$(printf '%%%02X' "$((code & 0xFF))")" ;;
     esac
   done
   printf '%s' "$out"
