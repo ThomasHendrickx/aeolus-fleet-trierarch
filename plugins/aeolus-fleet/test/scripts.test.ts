@@ -1282,6 +1282,42 @@ describe('the hand-over (#756): the watcher receives one delivery, and the hooks
     });
   });
 
+  describe('a delivery that names media (#725, the media design R7)', () => {
+    const SCREEN = { id: 'med_01m9fh2k8w3tq5r7c4y6e2n1ab', name: 'failing "login" screen.png', contentType: 'image/png', bytes: 48_213 };
+    const UNNAMED = { id: 'med_01m9fh2k8w3tq5r7c4y6e2n1ac', name: null, contentType: 'application/pdf', bytes: 0 };
+    const HEADING = MESSAGE.replace('\n\nReview "PR 12"\nand say what you found', '');
+    const MEDIA =
+      `It names 2 media files. Fetch one into your folder with "/plugin/scripts/aeolus-fleet.sh" media ${MESSAGE_ID} <mediaId> <path>, to a path that holds no file:\n` +
+      `- ${SCREEN.id}: "failing \\"login\\" screen.png", image/png, 48213 bytes\n` +
+      `- ${UNNAMED.id}: no name, application/pdf, 0 bytes`;
+    const handedOver = async (delivery: unknown) => {
+      await aHandOver({ '/api/v1/ship/pushReceive': [receiving(delivery)], '/api/v1/ship/ack': [acknowledged] });
+      return deniedWith(await aFirstToolCall());
+    };
+
+    it('names each media file by id, name, content type and bytes, and the media call that fetches it', async () => {
+      expect(await handedOver(aDelivery({ media: [SCREEN, UNNAMED] }))).toBe(`${DENIED}${HEADING}\n${MEDIA}\n\nReview "PR 12"\nand say what you found`);
+    });
+
+    it('names one media file as one', async () => {
+      expect(await handedOver(aDelivery({ media: [SCREEN] }))).toContain(
+        `\nIt names 1 media file. Fetch it into your folder with "/plugin/scripts/aeolus-fleet.sh" media ${MESSAGE_ID} ${SCREEN.id} <path>, to a path that holds no file:\n` +
+          `- ${SCREEN.id}: "failing \\"login\\" screen.png", image/png, 48213 bytes\n\n`,
+      );
+    });
+
+    it('says nothing of media when the delivery names none', async () => {
+      expect(await handedOver(aDelivery({ media: [] }))).toBe(DENIED + MESSAGE);
+    });
+
+    it('keeps the media files in the heading when only the first part of a long payload goes in', async () => {
+      const reason = await handedOver(aDelivery({ media: [SCREEN, UNNAMED], payload: 'x'.repeat(12_000) }));
+
+      expect(reason.startsWith(`${DENIED}${HEADING}\n${MEDIA}\n\n${'x'.repeat(100)}`)).toBe(true);
+      expect(reason).toMatch(/the whole payload is in .+\.$/);
+    });
+  });
+
   describe('the end of the turn (Stop)', () => {
     it('acknowledges a message still handed when the turn ends without a tool call, and keeps the turn open with it, asking for the watcher', async () => {
       await aHandOver({ '/api/v1/ship/ack': [acknowledged] });
