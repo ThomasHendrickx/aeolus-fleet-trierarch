@@ -3,10 +3,12 @@ package workspace
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"syscall"
 	"testing"
 
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/reconciler"
@@ -202,7 +204,15 @@ func TestAReleaseReportThatCannotBeListedSaysNotListedWithItsReason(t *testing.T
 			name: "a file whose name is not UTF-8",
 			entry: func(t *testing.T, places Places) reconciler.Entry {
 				entry := aReleasedShipFolder(t, places, "aeolus-fleet")
-				writeIn(t, filepath.Join(entry.Folder, MainFolder), "draft-\xff.md", "untracked\n")
+				// macOS (APFS) refuses a name that is not UTF-8; where the file system refuses it, no worktree can hold
+				// such a file, so the case has nothing to prove there.
+				err := os.WriteFile(filepath.Join(entry.Folder, MainFolder, "draft-\xff.md"), []byte("untracked\n"), 0o644)
+				if errors.Is(err, syscall.EILSEQ) {
+					t.Skipf("this file system refuses a file name that is not UTF-8: %v", err)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
 				return entry
 			},
 			reason: "git status failed",
