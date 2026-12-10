@@ -171,6 +171,33 @@ function expectNoToken(result: Run): void {
   expect(result.stderr).not.toContain(CREW_TOKEN);
 }
 
+/**
+ * The env to run a script with, so that printf gives the code of a single
+ * byte of 0x80 or over as a negative number, as the bash 3.2 macOS ships does
+ * (a signed char): `printf '%d' "'é"` there prints -61, not 195.
+ */
+function aBashReadingHighBytesSigned(): Record<string, string> {
+  const shim = join(data, 'signed-char.sh');
+  writeFileSync(
+    shim,
+    [
+      'printf() {',
+      '  local args=() arg code',
+      '  for arg in "$@"; do',
+      `    if [[ $arg == \\'? ]]; then`,
+      `      code=$(builtin printf '%d' "$arg")`,
+      '      if ((code > 127)); then arg=$((code - 256)); fi',
+      '    fi',
+      '    args+=("$arg")',
+      '  done',
+      '  builtin printf "${args[@]}"',
+      '}',
+      '',
+    ].join('\n'),
+  );
+  return { BASH_ENV: shim };
+}
+
 /** A file in the session's folder. */
 function aFileInTheFolder(name: string, bytes: Buffer = IMAGE): string {
   writeFileSync(join(folder, name), bytes);
@@ -202,6 +229,17 @@ describe('aeolus-fleet putMedia', () => {
     fleet = await crewedAt([stored]);
 
     await run('aeolus-fleet.sh', { args: ['putMedia', aFileInTheFolder('login.png'), 'image/png', 'login page: café 100%.png'] });
+
+    expect(fleet.calls[0]?.mediaName).toBe('login%20page%3A%20caf%C3%A9%20100%25.png');
+  });
+
+  it('states a non-ASCII name the same under a bash that reads a high byte as a negative number, as macOS bash 3.2 does (#721)', async () => {
+    fleet = await crewedAt([stored]);
+
+    await run('aeolus-fleet.sh', {
+      args: ['putMedia', aFileInTheFolder('login.png'), 'image/png', 'login page: café 100%.png'],
+      env: aBashReadingHighBytesSigned(),
+    });
 
     expect(fleet.calls[0]?.mediaName).toBe('login%20page%3A%20caf%C3%A9%20100%25.png');
   });
