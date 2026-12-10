@@ -1265,6 +1265,70 @@ aeolus_meeting_text() {
 # <prefix>. A message as its heading and its payload; one too long for a hook as
 # its first part and the path of a file that holds the whole payload; a ping as
 # the pong to answer it with. Ends with an x, so no trailing newline is lost.
+# The media files a delivery names, for its heading (#725): each one's id, its
+# name as JSON text (or no name), content type and bytes, as push receive
+# answers them (the media design, R7), and the media call that fetches one.
+# Nothing when it names none. <delivery JSON> <messageId> <plugin root>
+aeolus_media_text() {
+  local delivery="$1" message="$2" root="$3" media element id name count=0 lines="" fetch
+  media="$(aeolus_json_value "$delivery" media)"
+  while IFS= read -r element; do
+    [ -n "$element" ] || continue
+    id="$(aeolus_json_string "$element" id)"
+    name="$(aeolus_json_value "$element" name)"
+    case "$name" in
+      '"'*) ;;
+      *) name="no name" ;;
+    esac
+    lines="${lines}"$'\n'"- ${id}: ${name}, $(aeolus_json_string "$element" contentType), $(aeolus_json_value "$element" bytes) bytes"
+    count=$((count + 1))
+  done <<EOF
+$(aeolus_json_elements "$media")
+EOF
+  [ "$count" -gt 0 ] || return 0
+  fetch="\"${root}/scripts/aeolus-fleet.sh\" media ${message}"
+  if [ "$count" = 1 ]; then
+    printf '\nIt names 1 media file. Fetch it into your folder with %s %s <path>, to a path that holds no file:%s' "$fetch" "$id" "$lines"
+  else
+    printf '\nIt names %s media files. Fetch one into your folder with %s <mediaId> <path>, to a path that holds no file:%s' "$count" "$fetch" "$lines"
+  fi
+}
+
+# Each element of a JSON array, as its JSON text on a line of its own; nothing
+# for anything that is not an array. A string's newlines are escaped in JSON,
+# so an element never spans lines. <json array>
+aeolus_json_elements() {
+  printf '%s' "$1" | tr -d '\n' | LC_ALL=C awk '
+    {
+      text = $0; depth = 0; start = 0
+      for (at = 1; at <= length(text); at++) {
+        character = substr(text, at, 1)
+        if (character == "\"") {
+          for (at++; at <= length(text); at++) {
+            if (substr(text, at, 1) == "\\") { at++; continue }
+            if (substr(text, at, 1) == "\"") break
+          }
+          continue
+        }
+        if (character == "[" || character == "{") {
+          depth++
+          if (depth == 1 && character != "[") exit
+          if (depth == 1) start = at + 1
+          continue
+        }
+        if (character == "]" || character == "}") {
+          depth--
+          if (depth == 0) { element = substr(text, start, at - start); gsub(/^[ \t\r]+|[ \t\r]+$/, "", element); if (element != "") print element; exit }
+          continue
+        }
+        if (character == "," && depth == 1) {
+          element = substr(text, start, at - start); gsub(/^[ \t\r]+|[ \t\r]+$/, "", element); print element
+          start = at + 1
+        }
+      }
+    }'
+}
+
 aeolus_turn_text() {
   local id="$1" ship="$2" root="$3" prefix="$4" dir delivery sender sender_type message content_type reply meeting heading payload text first
   dir="$(aeolus_store_dir)" || return 1
@@ -1287,6 +1351,7 @@ aeolus_turn_text() {
   else
     heading="${heading} $(aeolus_meeting_text "$meeting" "$content_type" "$root")"
   fi
+  heading="${heading}$(aeolus_media_text "$delivery" "$message" "$root")"
   payload="$(aeolus_json_string "$delivery" payload; printf x)"
   payload="${payload%x}"
   text="${prefix}${heading}"$'\n\n'"${payload}"
