@@ -700,6 +700,32 @@ func TestARunningStatusSaysWhenTheSessionStartedInUTCWithMillisecondsWhateverThe
 	}
 }
 
+func TestAShipCrewingReachesRunningWhileAnotherShipsInboxCannotBeRead(t *testing.T) {
+	pass := aRunPass(t)
+	pass.crewed(t)
+	// lookout runs, and the fleet answers no read of its inbox, pass after pass.
+	running := pass.store.state.Entries[scout]
+	running.ShipID, running.CrewToken = lookout, "lookout-crew-token"
+	pass.store.state.Entries[lookout] = running
+	delete(pass.store.state.Entries, scout)
+	pass.sessions.observed = []sessions.Observed{{ShipID: lookout, Status: "running"}}
+	pass.fleet.inboxErrorFor = running.CrewToken
+	lookoutRequest := aRequest("running")
+	lookoutRequest.ShipID = lookout
+	pass.fleet.ships[scout] = fleet.Ship{Name: "scout", Status: "awaitingCrew"}
+	pass.fleet.requests = []reconciler.Request{lookoutRequest, aRequest("")}
+	pass.run(t)
+	pass.harness.seen[scout] = reconciler.LaunchSeen{Kind: reconciler.LaunchActive}
+	pass.fleet.requests = []reconciler.Request{lookoutRequest, aRequest("crewing")}
+	pass.fleet.calls = nil
+
+	pass.run(t)
+
+	if !slices.ContainsFunc(pass.fleet.calls, func(call string) bool { return strings.HasPrefix(call, "status "+scout+" running ") }) {
+		t.Fatalf("calls %q, want scout's running status", pass.fleet.calls)
+	}
+}
+
 func TestAShipCrewedByAnotherSessionIsLeft(t *testing.T) {
 	pass := aRunPass(t)
 	pass.fleet.ships[scout] = fleet.Ship{Name: "scout", Status: "crewed"}
