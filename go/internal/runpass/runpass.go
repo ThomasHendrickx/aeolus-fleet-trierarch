@@ -22,6 +22,7 @@ import (
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/fleet"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/guard"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/machineload"
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/mask"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/notices"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/paths"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/plugin"
@@ -1198,6 +1199,7 @@ func (p Pass) release(ctx context.Context, state reconciler.State, entry reconci
 
 // giveBack gives back a request it cannot crew, with why. The session of the entry it crewed with stops first; then, given back or refused, its workspace goes as a release's does, and the entry only after it, so a failed removal is tried again on the next pass, the request then no longer assigned here.
 func (p Pass) giveBack(state reconciler.State, shipID string, settingsVersion int, reason string, entry *reconciler.Entry) (reconciler.State, error) {
+	reason = p.maskedReason(reason)
 	kept := ""
 	if entry != nil {
 		kept = p.keepGivenBackEnd(*entry, reason)
@@ -1235,6 +1237,18 @@ func (p Pass) giveBack(state reconciler.State, shipID string, settingsVersion in
 		p.Log(fmt.Sprintf("%s: given back, %s%s", shipID, given, kept))
 	}
 	return state, nil
+}
+
+// maskedReason is a reason as the given-back record shows it: through the same masker, before it is cut, sent or logged. Without a home there are no credentials to load, so it stands as it is.
+func (p Pass) maskedReason(reason string) string {
+	if p.Paths.Home == "" {
+		return reason
+	}
+	masker, err := mask.Load(context.Background(), p.Paths)
+	if err != nil {
+		return "not shown: cannot load known secrets to mask the reason"
+	}
+	return masker.Line(reason)
 }
 
 // reasonMaxLength is how long a given-back reason may be, in the UTF-16 units a JavaScript string counts them in, as the fleet counts them.

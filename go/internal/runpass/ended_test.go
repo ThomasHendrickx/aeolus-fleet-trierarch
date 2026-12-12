@@ -2,6 +2,7 @@ package runpass
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -271,6 +272,9 @@ func TestAGiveBackWhoseEndCannotBeKeptIsStillGivenBackAndLogsWhy(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(at.Home, "given-back"), []byte("block"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(at.State, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
 
 	p.givenBack(t)
 
@@ -279,5 +283,45 @@ func TestAGiveBackWhoseEndCannotBeKeptIsStillGivenBackAndLogsWhy(t *testing.T) {
 		return strings.HasPrefix(line, scout+": given back, "+machine+": no activity within a minute of its start; its session's end could not be kept: ")
 	}) {
 		t.Fatalf("entries %+v, logged %q, want it given back with why its end was not kept", p.store.state.Entries, p.logged)
+	}
+}
+
+func TestAGivenBackReasonIsMaskedBeforeItReachesTheFleetAndTheLog(t *testing.T) {
+	p := aRunPass(t)
+	at := paths.Of(t.TempDir(), "")
+	p.pass.Paths = at
+	p.harness.problem = errors.New("Error: fake-end-secret")
+	p.fleet.requests = []reconciler.Request{aRequest("")}
+	p.run(t)
+	data, err := json.Marshal(p.store.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(at.Home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(at.State, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(at.Sessions, scout)
+	if err := os.MkdirAll(folder, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "secret-env.json"), []byte(`{"END_SECRET":"fake-end-secret"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	p.run(t)
+	p.run(t)
+
+	machine, _ := p.fleet.Name()
+	want := "giveBack " + scout + " 1 " + machine + ": crew failed 3 times: Error: [masked: secret variable END_SECRET]"
+	if !slices.Contains(p.fleet.calls, want) {
+		t.Fatalf("calls %q, want %q", p.fleet.calls, want)
+	}
+	for _, text := range append(slices.Clone(p.fleet.calls), p.logged...) {
+		if (strings.HasPrefix(text, "giveBack ") || strings.Contains(text, ": given back, ")) && strings.Contains(text, "fake-end-secret") {
+			t.Errorf("%q holds a secret", text)
+		}
 	}
 }
