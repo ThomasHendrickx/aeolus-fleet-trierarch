@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -557,6 +558,22 @@ func TestThePruneOfARepositoryTheConfigurationDoesNotHaveFails(t *testing.T) {
 
 	if err == nil || !strings.Contains(err.Error(), "unknown") {
 		t.Errorf("Prune() = %v, want an error naming unknown", err)
+	}
+}
+
+func TestATrustedRepositoryWithNoLocalCloneIsTidiedWithNoError(t *testing.T) {
+	root := t.TempDir()
+	notCloned := filepath.Join(t.TempDir(), "repositories", "aeolus-fleet")
+	places := Places{Root: root, Repositories: map[string]string{"aeolus-fleet": notCloned}}
+
+	if err := places.Prune("aeolus-fleet"); err != nil {
+		t.Errorf("Prune(a repository with no clone at %s) = %v, want nil", notCloned, err)
+	}
+	if err := places.DeleteBranchesWhoseRemoteBranchIsGone("aeolus-fleet"); err != nil {
+		t.Errorf("DeleteBranchesWhoseRemoteBranchIsGone(a repository with no clone at %s) = %v, want nil", notCloned, err)
+	}
+	if _, err := os.Stat(notCloned); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the folder of the repository with no clone: %v, want none made", err)
 	}
 }
 
