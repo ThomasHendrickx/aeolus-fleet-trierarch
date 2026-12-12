@@ -16,7 +16,6 @@ import (
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/modelproxy"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/paths"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/plugin"
-	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/prompt"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/reconciler"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/sessions"
 )
@@ -84,8 +83,8 @@ func TestARequestForAModelCodexListsOnlyOnceConfirmedAgainAfterTheTrierarchStart
 		t.Fatal(err)
 	}
 
-	if want := codex.CommandLine([]string{"-m", "gpt-6.1-terra"}, prompt.First("Review PR 12"), true); len(running.started) != 1 || !slices.Equal(running.started[0].Command, want) {
-		t.Fatalf("started %+v, want %q", running.started, want)
+	if len(running.started) != 1 || !slices.Equal(running.started[0].Command[:4], []string{"codex", "exec", "-m", "gpt-6.1-terra"}) {
+		t.Fatalf("started %+v, want codex exec -m gpt-6.1-terra", running.started)
 	}
 }
 

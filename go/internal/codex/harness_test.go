@@ -97,6 +97,18 @@ func aHarnessListing(t *testing.T) (Harness, *aRuntime, *someHooks, *someServers
 	}, running, hooks, servers
 }
 
+// onSubscription are the model's flags with the provider a session on its subscription reaches OpenAI through, as Codex's configuration names none.
+func onSubscription(model string) []string {
+	return []string{
+		"-m", model,
+		"-c", `model_providers.aeolus-openai.name="OpenAI"`,
+		"-c", `model_providers.aeolus-openai.wire_api="responses"`,
+		"-c", `model_providers.aeolus-openai.requires_openai_auth=true`,
+		"-c", `model_providers.aeolus-openai.stream_idle_timeout_ms=25000`,
+		"-c", `model_provider="aeolus-openai"`,
+	}
+}
+
 func anEntry(t *testing.T) reconciler.Entry {
 	t.Helper()
 	return reconciler.Entry{ShipID: scout, ShipName: "scout", Harness: "codex", Folder: t.TempDir(), Options: map[string]string{}, FirstPrompt: "Review PR 12"}
@@ -110,7 +122,7 @@ func TestAFirstStartRunsCodexExecInTheFolderWithItsFirstPromptAndItsLaunchIdTheH
 		t.Fatal(err)
 	}
 
-	want := CommandLine([]string{"-m", "gpt-5.6-terra"}, prompt.First("Review PR 12"), true)
+	want := CommandLine(onSubscription("gpt-5.6-terra"), prompt.First("Review PR 12"), true)
 	if len(running.started) != 1 || !slices.Equal(running.started[0].Command, want) || running.started[0].Folder != entry.Folder || running.started[0].Harness != "codex" || running.started[0].Env["AEOLUS_LAUNCH"] != "launch-1" {
 		t.Fatalf("started %+v, want %q in the folder as codex with its launch id", running.started, want)
 	}
@@ -158,7 +170,7 @@ func TestALaunchTakesItsModelsFlagAsCodexIsOfferedAtTheLaunchNotAsItWasAtStart(t
 		t.Fatal(err)
 	}
 
-	if want := CommandLine([]string{"-m", "gpt-6.1-terra"}, prompt.First("Review PR 12"), true); len(running.started) != 1 || !slices.Equal(running.started[0].Command, want) {
+	if want := CommandLine(onSubscription("gpt-6.1-terra"), prompt.First("Review PR 12"), true); len(running.started) != 1 || !slices.Equal(running.started[0].Command, want) {
 		t.Fatalf("started %+v, want %q", running.started, want)
 	}
 }
@@ -170,7 +182,7 @@ func TestAStartAgainWakesTheFoldersLastConversation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if want := CommandLine([]string{"-m", "gpt-5.6-terra"}, "$aeolus-fleet-wake "+prompt.NoTerminalQuestions, false); !slices.Equal(running.started[0].Command, want) {
+	if want := CommandLine(onSubscription("gpt-5.6-terra"), "$aeolus-fleet-wake "+prompt.NoTerminalQuestions, false); !slices.Equal(running.started[0].Command, want) {
 		t.Fatalf("started %q, want %q", running.started[0].Command, want)
 	}
 }
@@ -427,7 +439,7 @@ func TestASessionNamingMCPServersStartsWithEachAtTheMCPProxyItsFreshTokenInASecr
 		"-c", `mcp_servers.company-graph={url="http://127.0.0.1:41000/mcp/` + scout + `/company-graph",bearer_token_env_var="AEOLUS_MCP_TOKEN"}`,
 		"-c", `mcp_servers.notes={url="http://127.0.0.1:41000/mcp/` + scout + `/notes",bearer_token_env_var="AEOLUS_MCP_TOKEN"}`,
 	}
-	if want := CommandLine(append([]string{"-m", "gpt-5.6-terra"}, servers...), prompt.First("Review PR 12"), true); !slices.Equal(first.Command, want) {
+	if want := CommandLine(append(onSubscription("gpt-5.6-terra"), servers...), prompt.First("Review PR 12"), true); !slices.Equal(first.Command, want) {
 		t.Fatalf("started %q, want %q", first.Command, want)
 	}
 	if first.Mcp == nil || first.Mcp.Access.Token == "" || !slices.Equal(first.Mcp.Access.Servers, []string{"company-graph", "notes"}) || first.Mcp.Config != nil {
@@ -489,11 +501,10 @@ func TestASessionStartsWithEachServerCodexsConfigurationNamesForItsFolderTurnedO
 		t.Fatal(err)
 	}
 
-	flags := []string{
-		"-m", "gpt-5.6-terra",
+	flags := append(onSubscription("gpt-5.6-terra"),
 		"-c", `mcp_servers={"dot.ted"={enabled=false},"gmail"={enabled=false}}`,
-		"-c", `mcp_servers.company-graph={url="http://127.0.0.1:41000/mcp/` + scout + `/company-graph",bearer_token_env_var="AEOLUS_MCP_TOKEN"}`,
-	}
+		"-c", `mcp_servers.company-graph={url="http://127.0.0.1:41000/mcp/`+scout+`/company-graph",bearer_token_env_var="AEOLUS_MCP_TOKEN"}`,
+	)
 	if want := CommandLine(flags, prompt.First("Review PR 12"), true); !slices.Equal(running.started[0].Command, want) {
 		t.Fatalf("started %q, want %q", running.started[0].Command, want)
 	}
@@ -510,7 +521,7 @@ func TestASessionWhoseFolderListsNoServerOfItsOwnTurnsNoneOff(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if want := CommandLine([]string{"-m", "gpt-5.6-terra"}, prompt.First("Review PR 12"), true); !slices.Equal(running.started[0].Command, want) {
+	if want := CommandLine(onSubscription("gpt-5.6-terra"), prompt.First("Review PR 12"), true); !slices.Equal(running.started[0].Command, want) {
 		t.Fatalf("started %q, want %q", running.started[0].Command, want)
 	}
 }
@@ -550,7 +561,7 @@ func TestASessionStartsWithEveryPluginCodexsConfigurationEnablesTurnedOffButTheA
 		t.Fatal(err)
 	}
 
-	flags := []string{"-m", "gpt-5.6-terra", "-c", `plugins={"github@openai-curated"={enabled=false},"withmcp@probe-market"={enabled=false}}`}
+	flags := append(onSubscription("gpt-5.6-terra"), "-c", `plugins={"github@openai-curated"={enabled=false},"withmcp@probe-market"={enabled=false}}`)
 	if want := CommandLine(flags, prompt.First("Review PR 12"), true); !slices.Equal(running.started[0].Command, want) {
 		t.Fatalf("started %q, want %q, so no plugin's own MCP server loads and the aeolus-fleet plugin's hooks still run", running.started[0].Command, want)
 	}
