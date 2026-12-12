@@ -580,14 +580,28 @@ func (p Places) RemoveWorktree(folder string) error {
 }
 
 // Prune drops the git records of the repository's worktrees whose folder is gone, wherever the folder was; a worktree whose folder exists
-// stays, outside the root too. A repository the places do not have fails.
+// stays, outside the root too. A repository with no local clone, as a trusted one no ship cloned yet, has no records to drop. A
+// repository the places do not have fails.
 func (p Places) Prune(repository string) error {
+	path, isCloned, err := p.clonedPath(repository)
+	if err != nil || !isCloned {
+		return err
+	}
+	_, err = git("-C", path, "worktree", "prune")
+	return err
+}
+
+// clonedPath is the repository's folder, and whether a local clone is there: a trusted repository is cloned only when a ship first needs
+// it. A repository the places do not have fails.
+func (p Places) clonedPath(repository string) (string, bool, error) {
 	path, ok := p.Repositories[repository]
 	if !ok {
-		return fmt.Errorf("the configuration has no repository %s", repository)
+		return "", false, fmt.Errorf("the configuration has no repository %s", repository)
 	}
-	_, err := git("-C", path, "worktree", "prune")
-	return err
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return path, false, nil
+	}
+	return path, true, nil
 }
 
 // remoteReadLimit is how long reading a remote's branches may take before the pass goes on without deleting a branch.
@@ -600,11 +614,12 @@ type trackingBranch struct {
 
 // DeleteBranchesWhoseRemoteBranchIsGone deletes the repository's local branches checked out in no worktree whose remote branch is gone
 // from the remote. A branch whose remote branch exists, or that never had one, stays. Every remote is read before anything is deleted,
-// so a remote that cannot be read fails and takes no branch for gone. A repository the places do not have fails.
+// so a remote that cannot be read fails and takes no branch for gone. A repository with no local clone has no branch to delete. A
+// repository the places do not have fails.
 func (p Places) DeleteBranchesWhoseRemoteBranchIsGone(repository string) error {
-	path, ok := p.Repositories[repository]
-	if !ok {
-		return fmt.Errorf("the configuration has no repository %s", repository)
+	path, isCloned, err := p.clonedPath(repository)
+	if err != nil || !isCloned {
+		return err
 	}
 	listed, err := git("-C", path, "for-each-ref", "--format=%(refname)%00%(worktreepath)%00%(upstream:remotename)%00%(upstream:remoteref)", "refs/heads")
 	if err != nil {
