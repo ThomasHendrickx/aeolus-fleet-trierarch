@@ -1,4 +1,4 @@
-// Package ended keeps the last masked end of each ship's session.
+// Package ended keeps the last masked end of each ship's session, and the end of each session given back.
 package ended
 
 import (
@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"time"
 
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/secrets"
 )
@@ -54,6 +56,55 @@ func Write(home, shipID string, end End) error {
 	}
 	if err := secrets.WritePrivate(path, data); err != nil {
 		return fmt.Errorf("write last end: %w", err)
+	}
+	return nil
+}
+
+// KeptGivenBack is how many given-back ends are kept, the newest.
+const KeptGivenBack = 100
+
+// GivenBackPath is where the end of a ship's session given back lives (#728), beside ended/: a give-back removes the ship's last end with its folder, and this one stays, so why it was given back can be read after.
+func GivenBackPath(home, shipID string) string {
+	return filepath.Join(home, "given-back", shipID+".json")
+}
+
+// WriteGivenBack keeps the end of a session given back, readable by its user alone, and only the newest KeptGivenBack.
+func WriteGivenBack(home, shipID string, end End) error {
+	path := GivenBackPath(home, shipID)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return fmt.Errorf("create given-back directory: %w", err)
+	}
+	data, err := json.Marshal(end)
+	if err != nil {
+		return fmt.Errorf("marshal given-back end: %w", err)
+	}
+	if err := secrets.WritePrivate(path, data); err != nil {
+		return fmt.Errorf("write given-back end: %w", err)
+	}
+	return pruneGivenBack(filepath.Dir(path))
+}
+
+// pruneGivenBack removes all but the newest KeptGivenBack ends.
+func pruneGivenBack(folder string) error {
+	entries, err := os.ReadDir(folder)
+	if err != nil || len(entries) <= KeptGivenBack {
+		return err
+	}
+	type kept struct {
+		name    string
+		touched time.Time
+	}
+	ends := make([]kept, 0, len(entries))
+	for _, entry := range entries {
+		if info, err := entry.Info(); err == nil {
+			ends = append(ends, kept{entry.Name(), info.ModTime()})
+		}
+	}
+	slices.SortFunc(ends, func(a, b kept) int { return b.touched.Compare(a.touched) })
+	for _, old := range ends[min(KeptGivenBack, len(ends)):] {
+		if err := os.Remove(filepath.Join(folder, old.name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove an older given-back end: %w", err)
+		}
 	}
 	return nil
 }

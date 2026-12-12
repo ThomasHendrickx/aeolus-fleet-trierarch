@@ -3,9 +3,11 @@ package codex
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/commandline"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/eventlog"
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/hold"
 )
 
 // A session of Codex (docs/architecture.md, "First adapters"), headless
@@ -31,6 +33,8 @@ const (
 	// noApprovals keeps Codex from asking for approval alongside the trierarch guard.
 	noApprovals = "--config=approval_policy=never"
 	endOfFlags  = "--"
+	// stderrErrorPrefix is how Codex starts an error it writes on stderr, where it also writes notes such as "Reading additional input from stdin...".
+	stderrErrorPrefix = "Error"
 )
 
 // AdapterFlags are the flags the adapter adds itself, for config check.
@@ -63,7 +67,7 @@ func CommandLine(flags []string, prompt string, isFirstStart bool) []string {
 	return commandline.Words(CommandParts(flags, prompt, isFirstStart))
 }
 
-// ErrorIn is why Codex's start failed, from its last error event, a failed turn or an error the turn met (headless H13): an API error Codex passes on as JSON in its message by the API's own message; empty without one. Codex has no hook for a failed turn (#490).
+// ErrorIn is why Codex's start failed, from its last error event, a failed turn, an error the turn met (headless H13) or an error it wrote on stderr, as a configuration it cannot load, which writes no event (#728): an API error Codex passes on as JSON in its message by the API's own message; empty without one. Codex has no hook for a failed turn (#490).
 func ErrorIn(events string) string {
 	files, err := eventlog.OpenDisk(events)
 	if err != nil {
@@ -78,6 +82,7 @@ func ErrorIn(events string) string {
 		var event struct {
 			Type    string `json:"type"`
 			Message string `json:"message"`
+			Line    string `json:"line"`
 			Error   struct {
 				Message string `json:"message"`
 			} `json:"error"`
@@ -92,6 +97,10 @@ func ErrorIn(events string) string {
 			cause = apiMessageOf(event.Error.Message)
 		case "error":
 			cause = apiMessageOf(event.Message)
+		case hold.StderrEvent:
+			if strings.HasPrefix(event.Line, stderrErrorPrefix) {
+				cause = event.Line
+			}
 		}
 	}
 	return cause

@@ -75,3 +75,39 @@ func TestCodexErrorReaderAcrossRotation(t *testing.T) {
 		})
 	}
 }
+
+func TestAStartThatWroteNoErrorEventIsCausedByTheErrorCodexWroteOnStderr(t *testing.T) {
+	cases := map[string]struct {
+		events string
+		want   string
+	}{
+		"an error on stderr": {
+			`{"type":"aeolus.stderr","line":"Reading additional input from stdin..."}` + "\n" + `{"type":"aeolus.stderr","line":"Error loading config.toml: unknown field"}` + "\n",
+			"Error loading config.toml: unknown field",
+		},
+		"only notes on stderr": {
+			`{"type":"aeolus.stderr","line":"Reading additional input from stdin..."}` + "\n",
+			"",
+		},
+		"an error event after it": {
+			`{"type":"aeolus.stderr","line":"Error: first"}` + "\n" + `{"type":"error","message":"Reconnecting... 1/5 (stream disconnected before completion: idle timeout waiting for SSE)"}` + "\n",
+			"Reconnecting... 1/5 (stream disconnected before completion: idle timeout waiting for SSE)",
+		},
+		"a completed turn after it": {
+			`{"type":"aeolus.stderr","line":"Error: first"}` + "\n" + `{"type":"turn.completed"}` + "\n",
+			"",
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			events := filepath.Join(t.TempDir(), "events.jsonl")
+			if err := os.WriteFile(events, []byte(c.events), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			if got := ErrorIn(events); got != c.want {
+				t.Fatalf("ErrorIn(%q) = %q, want %q", c.events, got, c.want)
+			}
+		})
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -198,5 +199,85 @@ func TestFailedEndWriteIsLoggedAndSessionStillRestarts(t *testing.T) {
 	p.run(t)
 	if p.store.state.Entries[scout].State != "running" {
 		t.Fatalf("restart state = %s", p.store.state.Entries[scout].State)
+	}
+}
+
+// aGivenBackSession crews scout, its session writing events with a crew token and a secret variable in them, then lets its launch window pass with no activity: its request is given back. It answers the pass and where the given-back end is kept.
+func aGivenBackSession(t *testing.T) (*aPass, string) {
+	t.Helper()
+	p := aRunPass(t)
+	at := paths.Of(t.TempDir(), "")
+	p.pass.Paths = at
+	p.fleet.requests = []reconciler.Request{aRequest("")}
+	p.run(t)
+	data, err := json.Marshal(p.store.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(at.Home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(at.State, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(at.Sessions, scout)
+	if err := os.MkdirAll(folder, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "secret-env.json"), []byte(`{"END_SECRET":"fake-end-secret"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	events := `{"type":"aeolus.stderr","line":"Error: aeolus_ct_v1_scout fake-end-secret"}` + "\n"
+	if err := os.WriteFile(filepath.Join(folder, "events.jsonl"), []byte(events), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p.fleet.requests = []reconciler.Request{aRequest("crewing")}
+	p.pass.Now = func() time.Time { return now.Add(time.Minute) }
+	p.run(t)
+	return p, filepath.Join(at.Home, "given-back", scout+".json")
+}
+
+func TestAGiveBackKeepsTheMaskedEndOfItsSessionPastTheShipsRemovalAndLogsWhere(t *testing.T) {
+	p, path := aGivenBackSession(t)
+
+	kept, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the given-back end: %v; logged %q", err, p.logged)
+	}
+	var end keptEnd
+	if err := json.Unmarshal(kept, &end); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"type":"aeolus.stderr","line":"Error: [masked: crew token] [masked: secret variable END_SECRET]"}`
+	if end.ExitReason != "no activity within a minute of its start" || len(end.Lines) != 1 || end.Lines[0].Line != want {
+		t.Fatalf("kept %s, want the reason and the masked line %s", kept, want)
+	}
+	machine, _ := p.fleet.Name()
+	if line := scout + ": given back, " + machine + ": no activity within a minute of its start; its session's end is kept in " + path; !slices.Contains(p.logged, line) {
+		t.Fatalf("logged %q, want %q", p.logged, line)
+	}
+	if len(p.store.state.Entries) != 0 {
+		t.Fatalf("entries %+v, want none", p.store.state.Entries)
+	}
+}
+
+func TestAGiveBackWhoseEndCannotBeKeptIsStillGivenBackAndLogsWhy(t *testing.T) {
+	p := aRunPass(t)
+	at := paths.Of(t.TempDir(), "")
+	p.pass.Paths = at
+	if err := os.MkdirAll(at.Home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(at.Home, "given-back"), []byte("block"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	p.givenBack(t)
+
+	machine, _ := p.fleet.Name()
+	if len(p.store.state.Entries) != 0 || !slices.ContainsFunc(p.logged, func(line string) bool {
+		return strings.HasPrefix(line, scout+": given back, "+machine+": no activity within a minute of its start; its session's end could not be kept: ")
+	}) {
+		t.Fatalf("entries %+v, logged %q, want it given back with why its end was not kept", p.store.state.Entries, p.logged)
 	}
 }
