@@ -370,7 +370,7 @@ func runTrierarch(program string, isPluginStep bool, words ...string) (string, i
 var opened *shipsocket.Sockets
 var permissionCloser io.Closer
 
-// shipSockets are each ship's socket for its session's fleet calls, with its crew token from the state at each call (decision 0026). A caller is allowed only under the ship's own hold, or under the trierarch itself, as its aeolus-push.sh. In containers, the socket answers its session's guard check too, on the host (#631); a host session runs guard check itself.
+// shipSockets are each ship's socket for its session's fleet calls, with its crew token from the state at each call (decision 0026). A caller is allowed only under the ship's own hold, or under the trierarch itself, as its aeolus-push.sh, or, in containers, stating its session's socket token, as a process in a VM must (#729). In containers, the socket answers its session's guard check too, on the host (#631); a host session runs guard check itself.
 func shipSockets(at paths.Paths, fleetURL string, running runningSessions) *shipsocket.Sockets {
 	store := state.File{Path: at.State}
 	trierarch := os.Getpid()
@@ -395,6 +395,12 @@ func shipSockets(at paths.Paths, fleetURL string, running runningSessions) *ship
 				roots = append(roots, root)
 			}
 			return pid > 0 && peer.IsUnder(pid, roots)
+		},
+		SocketTokenOf: func(shipID string) string {
+			if _, ok := running.(container.Runtime); !ok {
+				return ""
+			}
+			return container.SocketTokenOf(at.Sessions, shipID)
 		},
 		Log: logLine,
 	})

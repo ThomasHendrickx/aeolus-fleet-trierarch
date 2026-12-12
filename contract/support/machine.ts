@@ -82,7 +82,7 @@ export interface RunningCommand {
   readonly interrupt: () => Promise<number>;
 }
 
-export type StandInSwitch = 'claude-signed-out' | 'claude-help-names-no-alias' | 'claude-plugin-fails' | 'codex-plugin-fails' | 'codex-deletes-plugin-data' | 'codex-untrusted-hook' | 'podman-rootful' | 'podman-no-pasta' | 'user-in-docker-group';
+export type StandInSwitch = 'claude-signed-out' | 'claude-help-names-no-alias' | 'claude-plugin-fails' | 'codex-plugin-fails' | 'codex-deletes-plugin-data' | 'codex-untrusted-hook' | 'podman-rootful' | 'podman-no-pasta' | 'podman-in-a-vm' | 'user-in-docker-group';
 
 export interface CommandOutcome {
   readonly status: number;
@@ -280,7 +280,8 @@ const SESSION_HOME = '/home/ubuntu';
  * `--entrypoint` when it names one, in its workdir when it names one, with nothing of the caller's environment but its PATH, the env
  * file's variables and the ones passed on, and the folder mounted at
  * /home/ubuntu as its HOME; its first process's pid is the container's
- * (`containers/<name>.pid`), which `inspect`, `ps`, `kill` and `rm` read;
+ * (`containers/<name>.pid`), which `inspect`, `ps`, `kill` and `rm` read; with `podman-in-a-vm`, as with Colima on a Mac,
+ * `inspect` answers its pid in the VM, which names no process of the host, so no caller of a socket resolves to it;
  * `ps` filtered on a volume lists only the containers that mount a folder there.
  */
 function podmanStandIn(at: { machine: string }): string {
@@ -306,7 +307,7 @@ case "$1" in
       if pid "$container" > /dev/null; then echo "$container running"; else echo "$container exited"; fi
     done
     exit 0 ;;
-  inspect) pid "$name" || exit 1; exit 0 ;;
+  inspect) pid "$name" > /dev/null || exit 1; if [ -e "$machine/podman-in-a-vm" ]; then echo 4242424; else pid "$name"; fi; exit 0 ;;
   kill) running="$(pid "$name")" && kill -KILL "$running"; exit 0 ;;
   rm) rm -f "$containers/$name.pid"; exit 0 ;;
   run) ;;

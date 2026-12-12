@@ -2,6 +2,7 @@ package container
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/hold"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/paths"
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/proxytoken"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/sessions"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/trash"
 )
@@ -245,6 +247,47 @@ func (r Runtime) List() ([]sessions.Observed, error) {
 	return held, nil
 }
 
+// SocketTokenVariable is where a session in a container finds its socket token, which the aeolus-fleet plugin states on every call over
+// its ship's socket (#729).
+const SocketTokenVariable = "AEOLUS_SOCKET_TOKEN"
+
+// socketTokenFile is the socket token's file in the session's folder, which only the trierarch's user reads.
+const socketTokenFile = "socket-token"
+
+func writeSocketToken(folder string, token string) error {
+	text, err := json.Marshal(struct {
+		Token string `json:"token"`
+	}{token})
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(folder, socketTokenFile)
+	if err := os.WriteFile(path, text, 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o600)
+}
+
+// SocketTokenOf is the socket token the ship's session in a container holds while its hold runs; empty otherwise, so a stopped
+// session's token reaches the socket no more.
+func SocketTokenOf(sessionsRoot string, shipID string) string {
+	folder := hold.FilesOf(sessionsRoot, shipID).Folder
+	if !proxytoken.IsHoldRunning(folder) {
+		return ""
+	}
+	text, err := os.ReadFile(filepath.Join(folder, socketTokenFile))
+	if err != nil {
+		return ""
+	}
+	var kept struct {
+		Token string `json:"token"`
+	}
+	if json.Unmarshal(text, &kept) != nil {
+		return ""
+	}
+	return kept.Token
+}
+
 // Root is the container's first process as the host sees it: every process of the session runs under it; 0 once it runs no more.
 func (r Runtime) Root(shipID string) int {
 	inspected, err := r.run("inspect", "--format", "{{.State.Pid}}", containerName(shipID))
@@ -300,6 +343,12 @@ func (r Runtime) heldAs(session sessions.Start, files hold.Files) (sessions.Star
 	for name, value := range session.SecretEnv {
 		env[name] = value
 	}
+	// A fresh socket token at each start, so a session in a VM, which resolves to no process of the host, reaches its ship's socket (#729).
+	socketToken := proxytoken.New()
+	if err := writeSocketToken(files.Folder, socketToken); err != nil {
+		return sessions.Start{}, fmt.Errorf("keep the socket token: %w", err)
+	}
+	env[SocketTokenVariable] = socketToken
 	if session.ProxyToken == nil {
 		token, err := os.ReadFile(r.ModelToken)
 		if err != nil {

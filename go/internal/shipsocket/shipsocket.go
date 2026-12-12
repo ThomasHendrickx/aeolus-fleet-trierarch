@@ -15,6 +15,7 @@ package shipsocket
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,6 +42,9 @@ const MaxBytes = 320 * 1024
 // so it takes no bound of its own and the fleet refuses a file over its limit by the length the call states.
 const putMedia = "/api/v1/ship/putMedia"
 
+// socketTokenHeader is where a session states its socket token on a call (#729).
+const socketTokenHeader = "Aeolus-Socket-Token"
+
 // forwardedHeaders are what a call states besides its body and type: a put's key and name.
 var forwardedHeaders = []string{"Idempotency-Key", "Aeolus-Media-Name"}
 
@@ -60,6 +64,9 @@ type Options struct {
 	CrewTokenOf func(shipID string) string
 	// MayCall is whether the process at the other end of a connection may call the ship's socket.
 	MayCall func(shipID string, pid int) bool
+	// SocketTokenOf is the socket token the ship's running session holds, empty when it holds none (#729): a session in a container
+	// in a VM resolves to no process of the host, so it states its socket token instead. Nil takes none.
+	SocketTokenOf func(shipID string) string
 	// GuardCheck checks one tool call of the ship's session on the host (guard check over the socket, #631); nil refuses every call.
 	GuardCheck func(ctx context.Context, shipID string, input io.ReadCloser) guard.Answer
 	// GuardDeadline bounds a guard check over the socket; zero is the guard's own deadline.
@@ -184,13 +191,23 @@ func refuse(w http.ResponseWriter, status int, message string) {
 	_, _ = w.Write(text)
 }
 
+// holdsSocketToken is whether the call states the socket token the ship's running session holds; a ship holding none takes none.
+func (s *Sockets) holdsSocketToken(shipID string, r *http.Request) bool {
+	if s.options.SocketTokenOf == nil {
+		return false
+	}
+	held := s.options.SocketTokenOf(shipID)
+	stated := r.Header.Get(socketTokenHeader)
+	return held != "" && subtle.ConstantTimeCompare([]byte(stated), []byte(held)) == 1
+}
+
 func (s *Sockets) handle(shipID string, w http.ResponseWriter, r *http.Request) {
 	path := r.URL.RequestURI()
 	said := func(outcome string) {
 		s.options.Log(fmt.Sprintf("fleet call %s %s %s %s", shipID, r.Method, path, outcome))
 	}
 	connection, _ := r.Context().Value(connectionKey{}).(net.Conn)
-	if connection == nil || !s.options.MayCall(shipID, peer.PID(connection)) {
+	if connection == nil || (!s.options.MayCall(shipID, peer.PID(connection)) && !s.holdsSocketToken(shipID, r)) {
 		refuse(w, http.StatusForbidden, "This socket answers only its ship's own session")
 		said("403")
 		return
