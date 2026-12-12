@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -104,7 +105,7 @@ func TestTheSessionsEnvironmentAndTheModelTokenGoInAnEnvFileOnlyItsOwnerReads(t 
 	held, err := r.heldAs(aSession(t.TempDir()), files)
 
 	envFile := filepath.Join(files.Folder, "session.env")
-	if got := readFile(t, envFile); err != nil || got != "AEOLUS_LAUNCH=launch-1\nCLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-token\n" || modeOf(t, envFile) != 0o600 {
+	if got := withoutSocketToken(readFile(t, envFile)); err != nil || got != "AEOLUS_LAUNCH=launch-1\nCLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-token\n" || modeOf(t, envFile) != 0o600 {
 		t.Fatalf("env file %q (%v), %v", got, modeOf(t, envFile), err)
 	}
 	if strings.Contains(strings.Join(held.Command, " "), "sk-ant-oat01-token") {
@@ -312,6 +313,80 @@ func TestTheSessionsRootIsItsContainersFirstProcess(t *testing.T) {
 	}
 }
 
+// withoutSocketToken is the env file without its socket token's line, which is random at each start.
+func withoutSocketToken(envFile string) string {
+	var kept strings.Builder
+	for _, line := range strings.SplitAfter(envFile, "\n") {
+		if !strings.HasPrefix(line, "AEOLUS_SOCKET_TOKEN=") {
+			kept.WriteString(line)
+		}
+	}
+	return kept.String()
+}
+
+// socketTokenIn is the socket token the env file gives the session; empty without one.
+func socketTokenIn(envFile string) string {
+	for _, line := range strings.Split(envFile, "\n") {
+		if token, ok := strings.CutPrefix(line, "AEOLUS_SOCKET_TOKEN="); ok {
+			return token
+		}
+	}
+	return ""
+}
+
+func TestEachStartGivesTheSessionAFreshSocketTokenOfItsOwnThroughItsEnvFileAlone(t *testing.T) {
+	r, _ := aContainerRuntime(t)
+	files := filesOf(t, r)
+	envFile := filepath.Join(files.Folder, "session.env")
+
+	held, err := r.heldAs(aSession(t.TempDir()), files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := socketTokenIn(readFile(t, envFile))
+	if _, err := r.heldAs(aSession(t.TempDir()), files); err != nil {
+		t.Fatal(err)
+	}
+	second := socketTokenIn(readFile(t, envFile))
+
+	if len(first) < 32 || len(second) < 32 || first == second {
+		t.Fatalf("socket tokens of two starts %q and %q, want two random ones", first, second)
+	}
+	if strings.Contains(strings.Join(held.Command, " "), first) {
+		t.Fatalf("the socket token is on the command line: %q", held.Command)
+	}
+}
+
+func TestTheShipsSocketTokenIsTheOneItsRunningSessionHolds(t *testing.T) {
+	r, _ := aContainerRuntime(t)
+	files := filesOf(t, r)
+	if _, err := r.heldAs(aSession(t.TempDir()), files); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(files.PID, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, want := SocketTokenOf(r.Holds.Sessions, scout), socketTokenIn(readFile(t, filepath.Join(files.Folder, "session.env"))); got == "" || got != want {
+		t.Fatalf("SocketTokenOf(%s) = %q, want the env file's %q", scout, got, want)
+	}
+	if got := SocketTokenOf(r.Holds.Sessions, "shp_01m6ny0nbtx4jc6hf1pqr2fx2g"); got != "" {
+		t.Fatalf("SocketTokenOf(another ship) = %q, want none", got)
+	}
+}
+
+func TestAShipWhoseSessionNoLongerRunsHasNoSocketToken(t *testing.T) {
+	r, _ := aContainerRuntime(t)
+	files := filesOf(t, r)
+	if _, err := r.heldAs(aSession(t.TempDir()), files); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := SocketTokenOf(r.Holds.Sessions, scout); got != "" {
+		t.Fatalf("SocketTokenOf(%s) with no hold running = %q, want none", scout, got)
+	}
+}
+
 func readFile(t *testing.T, path string) string {
 	t.Helper()
 	text, err := os.ReadFile(path)
@@ -390,7 +465,7 @@ func TestASessionsSecretVariablesGoInItsEnvFileAloneNeverOnTheCommandLine(t *tes
 
 	envFile := filepath.Join(files.Folder, "session.env")
 	want := "AEOLUS_EXAMPLE=plain\nAEOLUS_LAUNCH=launch-1\nAEOLUS_MCP_TOKEN=scouts-mcp-token\nCLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-token\n"
-	if got := readFile(t, envFile); err != nil || got != want || modeOf(t, envFile) != 0o600 {
+	if got := withoutSocketToken(readFile(t, envFile)); err != nil || got != want || modeOf(t, envFile) != 0o600 {
 		t.Fatalf("env file %q (%v), %v; want %q", got, modeOf(t, envFile), err, want)
 	}
 	if strings.Contains(strings.Join(held.Command, " "), "scouts-mcp-token") || len(held.SecretEnv) != 0 {

@@ -32,6 +32,7 @@ func TestEveryKnownCredentialIsMaskedAsWrittenAndJSONEscaped(t *testing.T) {
 		{at.McpConfiguration, `{"secrets":{"calendar":"fake-mcp-secret"}}`},
 		{filepath.Join(at.Sessions, "other", "proxy-token"), `{"harness":"codex","token":"fake-model-proxy"}`},
 		{filepath.Join(at.Sessions, "other", "mcp-access"), `{"token":"fake-mcp-access"}`},
+		{filepath.Join(at.Sessions, "other", "socket-token"), `{"token":"fake-socket-token"}`},
 		{filepath.Join(at.Sessions, "other", "mcp-config.json"), `{"mcpServers":{"calendar":{"headers":{"Authorization":"Bearer fake-mcp-token"}}}}`},
 		{filepath.Join(at.Sessions, "other", "secret-env.json"), `{"FAKE_SECRET":"fake-quote\"slash\\tab\t<value>"}`},
 	} {
@@ -46,7 +47,7 @@ func TestEveryKnownCredentialIsMaskedAsWrittenAndJSONEscaped(t *testing.T) {
 		{"fake-trierarch-crew", "trierarch crew token"}, {"fake-model-token", "model token"},
 		{"fake-api-key", "claude-code API key"}, {"fake-sealing-key", "sealing key"},
 		{"fake-mcp-secret", "MCP secret calendar"}, {"fake-model-proxy", "model proxy token"},
-		{"fake-mcp-access", "MCP token"}, {"fake-mcp-token", "MCP token"},
+		{"fake-mcp-access", "MCP token"}, {"fake-mcp-token", "MCP token"}, {"fake-socket-token", "socket token"},
 		{"fake-quote\"slash\\tab\t<value>", "secret variable FAKE_SECRET"},
 	} {
 		t.Run(example.which+example.value[:4], func(t *testing.T) {
