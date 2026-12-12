@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,9 +56,14 @@ const (
 	provider = "aeolus"
 	// proxyTokenVariable is the variable the provider reads its token from, which the hold sets from the session's own file.
 	proxyTokenVariable = "AEOLUS_MODEL_TOKEN"
+	// openAIProvider is the provider a session on its subscription uses where its configuration names none or Codex's own: OpenAI on the login Codex signed in with, as Codex's built-in one, whose fields no configuration may change.
+	openAIProvider = "aeolus-openai"
 	// mcpTokenVariable is the variable each crew-time MCP server reads the session's bearer token at the MCP proxy from, a secret variable of its hold.
 	mcpTokenVariable = "AEOLUS_MCP_TOKEN"
 )
+
+// StreamIdleTimeout is how long a session's model stream may say nothing before Codex retries it, under half the launch window (#728): Codex's own five minutes outlast the window, so a stream that stalled after its start was given back without a retry or a reason.
+const StreamIdleTimeout = 25 * time.Second
 
 // Harness is Codex as the run pass starts and watches its sessions, each under its hold; the identity, turn and store through the aeolus-fleet plugin Codex installed.
 type Harness struct {
@@ -79,10 +85,19 @@ type Harness struct {
 	CodexHome    string
 }
 
-// routeOf is how a session on the login reaches its model (api keys K6): on an API key, the model proxy as a provider of its own, set on the command line (a project's config cannot set one), its token in the variable the provider names and fresh for each start; on its subscription nothing, so it signs in as Codex does. Every later turn's exec keeps the flags, and the hold keeps the variable.
-func (h Harness) routeOf(login string) ([]string, *sessions.ProxyToken, error) {
+// routeOf is how a session on the login reaches its model (api keys K6), each stream retried by Codex once it says nothing for StreamIdleTimeout (#728): on an API key, the model proxy as a provider of its own, set on the command line (a project's config cannot set one), its token in the variable the provider names and fresh for each start; on its subscription, OpenAI as a provider of the trierarch's that signs in as Codex does, unless its configuration names a provider of its own, which is left as it is. Every later turn's exec keeps the flags, and the hold keeps the variable.
+func (h Harness) routeOf(login string, configured Configured) ([]string, *sessions.ProxyToken, error) {
+	idle := [2]string{"stream_idle_timeout_ms", strconv.FormatInt(StreamIdleTimeout.Milliseconds(), 10)}
 	if login != "apiKey" {
-		return nil, nil, nil
+		if configured.ModelProvider != "" && configured.ModelProvider != "openai" {
+			return nil, nil, nil
+		}
+		return providerFlags(openAIProvider, [][2]string{
+			{"name", `"OpenAI"`},
+			{"wire_api", `"responses"`},
+			{"requires_openai_auth", "true"},
+			idle,
+		}), nil, nil
 	}
 	address, ok := "", false
 	if h.ProxyURL != nil {
@@ -91,33 +106,30 @@ func (h Harness) routeOf(login string) ([]string, *sessions.ProxyToken, error) {
 	if !ok {
 		return nil, nil, errors.New("the model proxy is not running yet")
 	}
-	settings := [][2]string{
+	flags := providerFlags(provider, [][2]string{
 		{"name", `"Aeolus model proxy"`},
 		{"base_url", `"` + address + `/openai/v1"`},
 		{"env_key", `"` + proxyTokenVariable + `"`},
 		{"wire_api", `"responses"`},
-	}
-	flags := []string{}
-	for _, setting := range settings {
-		flags = append(flags, "-c", "model_providers."+provider+"."+setting[0]+"="+setting[1])
-	}
-	flags = append(flags, "-c", `model_provider="`+provider+`"`)
+		idle,
+	})
 	return flags, &sessions.ProxyToken{Harness: "codex", Variable: proxyTokenVariable, Token: proxytoken.New()}, nil
+}
+
+// providerFlags are the -c flags that define the provider with its settings, in order, and pick it.
+func providerFlags(name string, settings [][2]string) []string {
+	var flags []string
+	for _, setting := range settings {
+		flags = append(flags, "-c", "model_providers."+name+"."+setting[0]+"="+setting[1])
+	}
+	return append(flags, "-c", `model_provider="`+name+`"`)
 }
 
 // CanAddMcpServer is whether a session can be started with the server: Codex's -c takes its key's path apart at every dot, quoted or not, so a server whose name holds one cannot be named there, and replacing the whole mcp_servers table would drop the user's own servers.
 func CanAddMcpServer(name string) bool { return !strings.Contains(name, ".") }
 
 // othersOff turns off, for this session only, every MCP server Codex's configuration names for the entry's folder, and every plugin it enables but the aeolus-fleet plugin, since a plugin may bring servers of its own and no listing that reaches none names them (#329): one -c each, with each name as a quoted key, which Codex merges into its table, so the user's config.toml is left as it is and a name holding a dot is turned off too; nothing for what it names none of. A server named as a crewed one is an error: -c merges into its entry, so Codex would refuse it or carry its fields into the proxy's.
-func (h Harness) othersOff(entry reconciler.Entry, flags []string) ([]string, error) {
-	overrides, err := overridesOf(flags)
-	if err != nil {
-		return nil, err
-	}
-	configured, err := h.Configuration.ConfiguredFor(entry.Folder, overrides)
-	if err != nil {
-		return nil, err
-	}
+func othersOff(entry reconciler.Entry, configured Configured) ([]string, error) {
 	for _, name := range configured.McpServers {
 		if slices.Contains(entry.McpServers, name) {
 			return nil, fmt.Errorf("codex's configuration for %s names its own MCP server %s: -c would merge into it, so the session cannot be started with the crewed %s alone", entry.Folder, name, name)
@@ -132,6 +144,15 @@ func (h Harness) othersOff(entry reconciler.Entry, flags []string) ([]string, er
 		return nil, err
 	}
 	return append(servers, plugins...), nil
+}
+
+// configuredFor is what Codex's configuration names for the entry's folder with the launch's flags over it. The flags the trierarch adds name no server or plugin, so it is read without them.
+func (h Harness) configuredFor(entry reconciler.Entry, launchFlags []string) (Configured, error) {
+	overrides, err := overridesOf(launchFlags)
+	if err != nil {
+		return Configured{}, err
+	}
+	return h.Configuration.ConfiguredFor(entry.Folder, overrides)
 }
 
 // overridesOf are the launch flags that change Codex's configuration, in order, for config/read to read it as the session will: each -c, --enable and --disable, and --strict-config. A profile, whose own file may name servers, or another folder, whose project configuration may, is an error: config/read takes neither, so the session could get a server it does not turn off.
@@ -172,8 +193,8 @@ func disabledOf(key string, names []string) ([]string, error) {
 }
 
 // mcpOf is how a session reaches the crew-time MCP servers its entry names (decisions M6, M7), and no other: every one Codex's configuration names turned off, and each named one at the MCP proxy as a streamable HTTP server of its own on the command line, its bearer token read from a secret variable of the hold, a token of the session's own, fresh for each start, so the command line never holds it; no server of its own for an entry that names none. Every later turn's exec keeps the flags, and the hold keeps the variable.
-func (h Harness) mcpOf(entry reconciler.Entry, launchFlags []string) ([]string, *sessions.Mcp, error) {
-	off, err := h.othersOff(entry, launchFlags)
+func (h Harness) mcpOf(entry reconciler.Entry, configured Configured) ([]string, *sessions.Mcp, error) {
+	off, err := othersOff(entry, configured)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -229,12 +250,16 @@ func (h Harness) Launch(entry reconciler.Entry, isFirstStart bool, launchID stri
 	if err := ValidateGuardFlags(launchFlags); err != nil {
 		return err
 	}
-	route, token, err := h.routeOf(entry.Login)
+	configured, err := h.configuredFor(entry, launchFlags)
+	if err != nil {
+		return err
+	}
+	route, token, err := h.routeOf(entry.Login, configured)
 	if err != nil {
 		return err
 	}
 	flags := append(launchFlags, route...)
-	servers, mcp, err := h.mcpOf(entry, flags)
+	servers, mcp, err := h.mcpOf(entry, configured)
 	if err != nil {
 		return err
 	}
