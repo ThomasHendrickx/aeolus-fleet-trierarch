@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -613,6 +613,36 @@ describe("a folder whose fleet calls go over its trierarch's socket (decision 00
     expect(result.status).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual({ shipId: SHIP_ID, name: 'scout' });
     expect(fleet.calls).toEqual([{ method: 'GET', path: '/api/v1/ship/whoami', authorization: undefined, body: '' }]);
+  });
+
+  it("states the session's socket token on every call over the socket, so a session in a container reaches its own ship's socket (#729)", async () => {
+    fleet = await crewedOverTheSocket([{ status: 200, body: { shipId: SHIP_ID, name: 'scout' } }]);
+
+    const result = await run('aeolus-fleet.sh', { args: ['whoami'], env: { AEOLUS_SOCKET_TOKEN: 'scouts-socket-token' } });
+
+    expect(result.status).toBe(0);
+    expect(fleet.calls).toEqual([{ method: 'GET', path: '/api/v1/ship/whoami', authorization: undefined, socketToken: 'scouts-socket-token', body: '' }]);
+  });
+
+  it('never puts the socket token on a command line, which any process of the same user reads', async () => {
+    const calls = join(sockets, 'curl-arguments');
+    const bin = mkdtempSync(join(sockets, 'bin-'));
+    writeFileSync(join(bin, 'curl'), `#!/bin/bash\nprintf '%s\\n' "$@" >> '${calls}'\nexec '${execFileSync('which', ['curl'], { encoding: 'utf8' }).trim()}' "$@"\n`, { mode: 0o755 });
+    fleet = await crewedOverTheSocket([{ status: 200, body: { shipId: SHIP_ID, name: 'scout' } }]);
+
+    const result = await run('aeolus-fleet.sh', { args: ['whoami'], env: { AEOLUS_SOCKET_TOKEN: 'scouts-socket-token', PATH: `${bin}:${process.env.PATH ?? ''}` } });
+
+    expect(result.status).toBe(0);
+    expect(fleet.calls.map(({ socketToken }) => socketToken)).toEqual(['scouts-socket-token']);
+    expect(readFileSync(calls, 'utf8')).not.toContain('scouts-socket-token');
+  });
+
+  it('states no socket token where the session holds none, as on the host', async () => {
+    fleet = await crewedOverTheSocket([{ status: 200, body: { shipId: SHIP_ID, name: 'scout' } }]);
+
+    await run('aeolus-fleet.sh', { args: ['whoami'] });
+
+    expect(fleet.calls.map(({ socketToken }) => socketToken)).toEqual([undefined]);
   });
 
   it('sends its input over the socket as it would to the fleet', async () => {

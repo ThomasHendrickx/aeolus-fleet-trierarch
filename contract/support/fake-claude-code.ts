@@ -25,7 +25,7 @@
  * A turn whose text or context holds `socket call: <base64url of JSON>`, the
  * JSON `{ socket, method, path, body }`, makes that call over the socket as a
  * session's curl does, the path as it is, and writes down the answer's status
- * and body (`fake-socket-calls.jsonl`).
+ * and body (`fake-socket-calls.jsonl`), stating its socket token when it holds one.
  */
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
@@ -77,7 +77,10 @@ function callSockets(text: string): void {
       const value: unknown = typeof call === 'object' && call !== null ? Reflect.get(call, name) : undefined;
       return typeof value === 'string' ? value : '';
     };
-    const ran = spawnSync('curl', ['-sS', '--path-as-is', '-w', '\n%{http_code}', '-X', field('method'), '--unix-socket', field('socket'), '-H', 'content-type: application/json', '--data-binary', field('body'), `http://trierarch${field('path')}`], { encoding: 'utf8' });
+    // The session's socket token, as the aeolus-fleet plugin states it on every call over the socket (#729).
+    const socketToken = process.env.AEOLUS_SOCKET_TOKEN ?? '';
+    const stated = socketToken === '' ? [] : ['-H', `aeolus-socket-token: ${socketToken}`];
+    const ran = spawnSync('curl', ['-sS', '--path-as-is', '-w', '\n%{http_code}', '-X', field('method'), '--unix-socket', field('socket'), '-H', 'content-type: application/json', ...stated, '--data-binary', field('body'), `http://trierarch${field('path')}`], { encoding: 'utf8' });
     const lines = ran.stdout.split('\n');
     const status = Number(lines.pop());
     appendFileSync('fake-socket-calls.jsonl', `${JSON.stringify({ path: field('path'), status, body: lines.join('\n') })}\n`);

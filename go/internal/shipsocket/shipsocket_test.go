@@ -395,6 +395,111 @@ func TestACallerTheSocketMayNotAnswerIsRefused(t *testing.T) {
 	}
 }
 
+// sentry is a second ship crewed beside scout, whose socket scout's session must never call (#729).
+const sentry = "shp_01m6jyczpnpp5c0vxh54c966cz"
+
+// socketsOfTwoShipsInAVM are scout's and sentry's sockets where no caller resolves to a process the socket may answer, as a process
+// of a container in a VM (Colima) does: each ship's session holds its own socket token instead (#729).
+func socketsOfTwoShipsInAVM(t *testing.T, fleetURL string) (scoutSocket string, sentrySocket string) {
+	t.Helper()
+	token := "aeolus_ct_v1_scout"
+	sockets := someSockets(t, fleetURL, &token, true)
+	socketTokens := map[string]string{scout: "scout-socket-token", sentry: "sentry-socket-token"}
+	sockets.options.SocketTokenOf = func(shipID string) string { return socketTokens[shipID] }
+	scoutSocket = opened(t, sockets)
+	sentrySocket, err := sockets.Open(sentry, "")
+	if err != nil {
+		t.Fatalf("Open(%s): %v", sentry, err)
+	}
+	return scoutSocket, sentrySocket
+}
+
+func postWithSocketToken(t *testing.T, socket string, socketToken string) (*http.Response, string) {
+	t.Helper()
+	request, err := http.NewRequest(http.MethodPost, "http://ship/api/v1/ship/receive", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	if socketToken != "" {
+		request.Header.Set("Aeolus-Socket-Token", socketToken)
+	}
+	response, err := over(socket).Do(request)
+	if err != nil {
+		t.Fatalf("POST over %s: %v", socket, err)
+	}
+	defer response.Body.Close()
+	got, _ := io.ReadAll(response.Body)
+	return response, string(got)
+}
+
+func TestASessionWhosePeerDoesNotResolveReachesItsOwnShipsSocketWithItsSocketToken(t *testing.T) {
+	fleet := aFleetAnswering(t, 200, "application/json", `{"deliveries":[]}`)
+	scoutSocket, _ := socketsOfTwoShipsInAVM(t, fleet.server.URL)
+
+	response, body := postWithSocketToken(t, scoutSocket, "scout-socket-token")
+
+	if response.StatusCode != 200 {
+		t.Fatalf("answer = %d %s, want the fleet's 200 for scout's own socket token", response.StatusCode, body)
+	}
+	want := call{"POST", "/api/v1/ship/receive", "Bearer aeolus_ct_v1_scout", "application/json", `{}`}
+	if got := fleet.called(); len(got) != 1 || got[0] != want {
+		t.Fatalf("the fleet was called with %+v, want %+v", got, want)
+	}
+}
+
+func TestASessionsSocketTokenIsRefusedOnAnotherShipsSocket(t *testing.T) {
+	fleet := aFleetAnswering(t, 200, "application/json", `{}`)
+	_, sentrySocket := socketsOfTwoShipsInAVM(t, fleet.server.URL)
+
+	response, body := postWithSocketToken(t, sentrySocket, "scout-socket-token")
+
+	if response.StatusCode != 403 || !strings.Contains(body, "only its ship's own session") {
+		t.Fatalf("answer = %d %s, want 403 for scout's socket token on sentry's socket", response.StatusCode, body)
+	}
+	if got := fleet.called(); len(got) != 0 {
+		t.Fatalf("the fleet was called with %+v, want none", got)
+	}
+}
+
+func TestACallerWithoutTheShipsSocketTokenWhosePeerDoesNotResolveIsRefused(t *testing.T) {
+	for name, socketToken := range map[string]string{"none": "", "a wrong one": "scout-socket-tokeN", "a prefix": "scout-socket-toke"} {
+		t.Run(name, func(t *testing.T) {
+			fleet := aFleetAnswering(t, 200, "application/json", `{}`)
+			scoutSocket, _ := socketsOfTwoShipsInAVM(t, fleet.server.URL)
+
+			response, body := postWithSocketToken(t, scoutSocket, socketToken)
+
+			if response.StatusCode != 403 {
+				t.Fatalf("answer = %d %s with socket token %q, want 403", response.StatusCode, body, socketToken)
+			}
+			if got := fleet.called(); len(got) != 0 {
+				t.Fatalf("the fleet was called with %+v, want none", got)
+			}
+		})
+	}
+}
+
+func TestAShipWhoseSessionHoldsNoSocketTokenTakesNoEmptyOne(t *testing.T) {
+	fleet := aFleetAnswering(t, 200, "application/json", `{}`)
+	token := "aeolus_ct_v1_scout"
+	sockets := someSockets(t, fleet.server.URL, &token, true)
+	sockets.options.SocketTokenOf = func(string) string { return "" }
+	socket := opened(t, sockets)
+
+	request, _ := http.NewRequest(http.MethodPost, "http://ship/api/v1/ship/receive", strings.NewReader(`{}`))
+	request.Header["Aeolus-Socket-Token"] = []string{""}
+	response, err := over(socket).Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+
+	if response.StatusCode != 403 || len(fleet.called()) != 0 {
+		t.Fatalf("answer = %d, fleet calls %+v; want 403 and none", response.StatusCode, fleet.called())
+	}
+}
+
 func TestWhenTheFleetGivesNoAnswerTheSessionGetsNone(t *testing.T) {
 	token := "aeolus_ct_v1_scout"
 	socket := opened(t, someSockets(t, "http://127.0.0.1:1", &token, false))

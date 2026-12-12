@@ -5,6 +5,8 @@ export interface StubCall {
   method: string;
   path: string;
   authorization: string | undefined;
+  /** The socket token a call over a ship's socket carries (#729); left out without one. */
+  socketToken?: string;
   body: string;
 }
 
@@ -61,7 +63,8 @@ async function serve(answerFor: (call: StubCall) => StubAnswer, options: StubOpt
   const streamOpenTimes: number[] = [];
   const server: Server = createServer((request, response) => {
     void bodyOf(request).then(async (body) => {
-      const call = { method: request.method ?? '', path: request.url ?? '', authorization: request.headers.authorization, body };
+      const socketToken = request.headers['aeolus-socket-token'];
+      const call = { method: request.method ?? '', path: request.url ?? '', authorization: request.headers.authorization, body, ...(typeof socketToken === 'string' && { socketToken }) };
       if (call.path === '/api/v1/ship/wakeups') {
         streams.push(call);
         streamOpenTimes.push(Date.now());

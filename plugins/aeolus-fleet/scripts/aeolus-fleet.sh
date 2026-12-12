@@ -79,7 +79,9 @@ fleet_busy() {
 
 # A folder a trierarch crews calls over its ship's socket (decision 0026),
 # with no bearer: the trierarch adds the crew token and hands back the fleet's
-# answer unchanged. Any other calls the fleet with its own crew token.
+# answer unchanged. A session in a container states its socket token
+# (AEOLUS_SOCKET_TOKEN), as one in a VM resolves to no process the trierarch
+# sees (#729). Any other calls the fleet with its own crew token.
 #
 # A put or a fetch sets more of the call: curl_args, more arguments for curl
 # (a put's body and headers); answer_file, where curl writes the fleet's
@@ -96,7 +98,7 @@ call_fleet_once() {
     args+=("${fleet_url}${path}")
   fi
   [ -n "$input" ] && args+=(-H 'content-type: application/json')
-  answer="$({ [ -n "${socket:-}" ] || aeolus_bearer_config "$token"; aeolus_body_config "$input"; } | curl -K - "${args[@]}" 2>/dev/null)"
+  answer="$({ if [ -n "${socket:-}" ]; then aeolus_socket_token_config "${AEOLUS_SOCKET_TOKEN:-}"; else aeolus_bearer_config "$token"; fi; aeolus_body_config "$input"; } | curl -K - "${args[@]}" 2>/dev/null)"
   transfer_status=$?
   status="$(printf '%s' "$answer" | tail -n 1)"
   body="$(printf '%s' "$answer" | sed '$d')"

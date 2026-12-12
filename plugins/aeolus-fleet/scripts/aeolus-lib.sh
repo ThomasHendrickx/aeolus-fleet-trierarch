@@ -517,6 +517,12 @@ aeolus_bearer_config() {
   [ -z "$1" ] || printf 'header = "authorization: Bearer %s"\n' "$1"
 }
 
+# A session's socket token as a curl config line for `curl -K -`, for the
+# same reason: off every command line. Prints nothing without one.
+aeolus_socket_token_config() {
+  [ -z "$1" ] || printf 'header = "aeolus-socket-token: %s"\n' "$1"
+}
+
 # A body as a curl config line for `curl -K -`, for the same reason: register's
 # body holds the crew line's secret. Within the quotes curl undoes \\, \", \n,
 # \r and \t. Prints nothing without a body.

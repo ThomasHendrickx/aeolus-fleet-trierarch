@@ -183,7 +183,7 @@ func (l Loader) Load(ctx context.Context, at paths.Paths) (Masker, error) {
 		if _, err := directory(ctx, files, folder); err != nil {
 			return Masker{}, err
 		}
-		for _, source := range []struct{ name, which string }{{"proxy-token", "model proxy token"}, {"mcp-access", "MCP token"}} {
+		for _, source := range []struct{ name, which string }{{"proxy-token", "model proxy token"}, {"mcp-access", "MCP token"}, {"socket-token", "socket token"}} {
 			var token struct {
 				Token string `json:"token"`
 			}

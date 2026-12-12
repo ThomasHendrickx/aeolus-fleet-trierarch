@@ -393,6 +393,48 @@ describe('a session in a container', () => {
     expect(answered.body).toContain('"scout"');
   });
 
+  describe('whose container runs in a VM whose processes the host cannot see, as with Colima on a Mac (#729)', () => {
+    const socketOf = (shipId: ShipId): string => join(machine.trierarchHome, 'ships', shipId, 'sockets', 'fleet.sock');
+    const answeredSchema = z.object({ status: z.number(), body: z.string() });
+
+    /** Crews scout, then sentry beside it, both in containers in the VM. */
+    async function twoShipsInTheVM(): Promise<ShipId> {
+      machine.toggle('podman-in-a-vm', true);
+      await aRunningScout();
+      const sentry = await fleet.commission('sentry', { scopes: ['fleet:read'] });
+      await fleet.crewInRepositories(sentry, { main: REPOSITORY, harness: 'claude-code' });
+      await expect.poll(async () => (await listedEntryOf(machine, sentry))?.state, { timeout: CREWED_WITHIN_MS }).toBe('running');
+      await expect.poll(() => sessionOf(machine, 'sentry').turns().length, { timeout: CREWED_WITHIN_MS }).toBeGreaterThan(0);
+      return sentry;
+    }
+
+    /** Has scout's session call the fleet over the socket, and answers what it got. */
+    async function scoutCallsOver(socket: string): Promise<z.infer<typeof answeredSchema>> {
+      const calls = join(sessionOf(machine, 'scout').folder, 'fake-socket-calls.jsonl');
+      await fleet.send('scout', `socket call: ${Buffer.from(JSON.stringify({ socket, method: 'POST', path: '/api/v1/fleet/list', body: '{}' })).toString('base64url')}`);
+      await expect.poll(() => existsSync(calls), { timeout: ANSWERED_WITHIN_MS }).toBe(true);
+      return answeredSchema.parse(JSON.parse(readFileSync(calls, 'utf8').split('\n')[0] ?? ''));
+    }
+
+    it("calls the fleet over its own ship's socket, as its ship", async () => {
+      await twoShipsInTheVM();
+
+      const answered = await scoutCallsOver(socketOf(scout));
+
+      expect(answered.status, answered.body).toBe(200);
+      expect(answered.body).toContain('"scout"');
+    });
+
+    it("is refused on another ship's socket, before the call reaches the fleet", async () => {
+      const sentry = await twoShipsInTheVM();
+
+      const answered = await scoutCallsOver(socketOf(sentry));
+
+      expect(answered.status, answered.body).toBe(403);
+      expect(answered.body).toContain("only its ship's own session");
+    });
+  });
+
   it("reaches the model proxy's port alone, on its own loopback, on an API key, with no model token", async () => {
     await aRunningScout({ login: 'api-key' });
     const port = readFileSync(join(machine.trierarchHome, 'proxy', 'port'), 'utf8').trim();
