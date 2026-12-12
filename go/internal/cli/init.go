@@ -682,6 +682,10 @@ func seconds(d time.Duration) string {
 	return fmt.Sprintf("%d seconds", int(d/time.Second))
 }
 
+// errFirstReportPending is a service that keeps one process whose first report is not out yet, as while the harness checks at its
+// start take longer than the wait (#666): it runs, so it did not stop.
+var errFirstReportPending = errors.New("first report pending")
+
 func (i Init) waitForService() error {
 	now := i.Now
 	if now == nil {
@@ -719,7 +723,7 @@ func (i Init) waitForService() error {
 			case running.Version != Version:
 				reason = fmt.Errorf("service version %s does not match %s", running.Version, Version)
 			case !running.FirstReportAccepted:
-				reason = errors.New("first report pending")
+				reason = errFirstReportPending
 				if running.FirstReportRefusal != "" {
 					reason = fmt.Errorf("first report not accepted: %s", running.FirstReportRefusal)
 				}
@@ -743,7 +747,8 @@ func (i Init) waitForService() error {
 		if at.Sub(start) >= 30*time.Second {
 			restarts := max(changes, status.Restarts-baseline)
 			if restarts > 0 {
-				return fmt.Errorf("service restarted %d times in 30 seconds: %w", restarts, reason)
+				// A service that changed its process did not stay running, whatever its last process waits on.
+				return fmt.Errorf("service restarted %d times in 30 seconds: %s", restarts, reason)
 			}
 			return reason
 		}

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -119,11 +120,24 @@ func (i Init) closingReport(report *Report, configuration config.Configuration, 
 	}
 	add("repositories", "Repositories", status, strings.Join(repositories, ", "), fix)
 	status, detail, fix = "ok", fmt.Sprintf("running for 10 s, pid %d, starts again at every login", pid), ""
-	if serviceErr != nil {
+	isFirstReportPending := errors.Is(serviceErr, errFirstReportPending)
+	switch {
+	case isFirstReportPending:
+		status, detail, fix = "warning", serviceErr.Error(), "check aeolus-trierarch status until it no longer says first report pending"
+	case serviceErr != nil:
 		status, detail, fix = "failed", serviceErr.Error(), "check aeolus-trierarch status, fix the service error, then run the same line again"
 	}
 	add("service", "Service", status, detail, fix)
 	add("caps", "Caps", "ok", fmt.Sprintf("%d ships, %d running", configuration.Caps.Ships, configuration.Caps.Running), "")
+	if isFirstReportPending {
+		report.Said = []string{
+			"Not ready yet: the service runs, and its first report to the fleet is still pending.",
+			"It reports once the harness checks at its start are done, which can take a minute or more.",
+			"The computer is joined and its configuration is saved.",
+			"Check: aeolus-trierarch status, until it no longer says first report pending.",
+		}
+		return
+	}
 	if serviceErr != nil {
 		report.Said = []string{
 			"Not ready: the service did not stay running.",

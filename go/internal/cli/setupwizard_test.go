@@ -457,6 +457,26 @@ func TestSetupIsNotReadyWhenTheServiceDoesNotStayRunning(t *testing.T) {
 	}
 }
 
+func TestSetupSaysTheServiceRunsWhileItsFirstReportIsPending(t *testing.T) {
+	m, terminal := aFreshComputer(t, "y", "n", "n", "n", "3", "n", "", "", "y")
+	m.service.write = func() {
+		_ = os.MkdirAll(m.init.Paths.Home, 0o700)
+		_ = os.WriteFile(m.init.Paths.Running, []byte(`{"pid":41,"version":"0.0.0"}`), 0o644)
+	}
+	m.init.LastLog = func() string { return "aeolus-trierarch 0.0.0 runs as pid 41" }
+
+	report, err := m.init.Run(aLineAskingEverything())
+
+	want := "Checking that the service stays running (at least 10 seconds)...\n\n" +
+		"Not ready yet: the service runs, and its first report to the fleet is still pending.\n" +
+		"It reports once the harness checks at its start are done, which can take a minute or more.\n" +
+		"The computer is joined and its configuration is saved.\n" +
+		"Check: aeolus-trierarch status, until it no longer says first report pending.\n"
+	if err == nil || !strings.HasSuffix(screenOf(terminal, report, err), want) {
+		t.Errorf("screen:\n%s\nwant it to end:\n%s", screenOf(terminal, report, err), want)
+	}
+}
+
 func TestSetupStopsBeforeRegistrationWhenTheTerminalCloses(t *testing.T) {
 	m, terminal := aFreshComputer(t, "y", "n", "n", "n")
 
