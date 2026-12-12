@@ -27,6 +27,16 @@ printf '{"type":"turn.completed","prompt":"%s"}\n' "$last"`
 	return aHoldOf(t, Options{Harness: "codex", Command: append([]string{"sh", "-c", script, "sh"}, start...)})
 }
 
+func TestACodexHoldKeepsWhatCodexWritesOnStderrAmongTheEvents(t *testing.T) {
+	script := `echo 'Error loading config.toml: unknown field' >&2
+echo '{"type":"thread.started","thread_id":"thread-1"}'`
+	hold := aHoldOf(t, Options{Harness: "codex", Command: []string{"sh", "-c", script, "sh", "exec", "--json", "--", "first"}})
+
+	eventually(t, "the stderr line kept", func() bool {
+		return strings.Contains(read(hold.files.Events), `{"type":"aeolus.stderr","line":"Error loading config.toml: unknown field"}`)
+	})
+}
+
 func TestACodexHoldRunsItsStartAsTheFirstTurnWithNoStdinAndKeepsTheThreadItNamed(t *testing.T) {
 	starts := filepath.Join(t.TempDir(), "starts")
 	hold := aCodexHold(t, starts, "exec", "--json", "--", "first")
