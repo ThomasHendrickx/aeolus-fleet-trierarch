@@ -479,7 +479,7 @@ func startedOn(entry reconciler.Entry, login string, at string) reconciler.Entry
 // nextAfterFailure is what a failed pass tells next to its reason.
 const nextAfterFailure = "the next pass tries again; aeolus-trierarch status and list show where it stands"
 
-// Run runs one pass. State loading and snapshot writing errors are returned to the caller. A pass that cannot read what it reconciles is logged and kept in the state with its reason and since when, which a pass that succeeds clears.
+// Run runs one pass. State loading and snapshot writing errors are returned to the caller. A pass that cannot read what it reconciles is logged and kept in the state with its reason and since when, which a pass that succeeds clears. A watched ship's inbox that cannot be read fails the pass the same way once its actions are carried out: the other ships are reconciled all the same, so one ship's inbox holds no crew back from running (#719), and the pass publishes no snapshot.
 func (p Pass) Run(ctx context.Context) error {
 	p.keepProxy()
 	p.watchLoad()
@@ -493,8 +493,8 @@ func (p Pass) Run(ctx context.Context) error {
 	state = p.reportUsageLimits(state)
 	// Answers are taken out of the plugin's store before any hand-over of this pass.
 	p.askApprovals(ctx, state)
-	snapshot := seen.Snapshot{Ships: map[string]seen.Ship{}}
-	next, actions, err := p.reconcile(ctx, state, &snapshot)
+	in := seenInPass{snapshot: seen.Snapshot{Ships: map[string]seen.Ship{}}}
+	next, actions, err := p.reconcile(ctx, state, &in)
 	if err != nil {
 		p.Log(fmt.Sprintf("The pass failed: %v; %s", err, nextAfterFailure))
 		since := p.Now().UTC().Format(isoMillis)
@@ -533,9 +533,18 @@ func (p Pass) Run(ctx context.Context) error {
 	refusals := p.reportGuards(ctx, next)
 	next = p.reportApprovals(ctx, next)
 	p.writeActivities(ctx, next, refusals)
+	if unread := errors.Join(in.unread...); unread != nil {
+		p.Log(fmt.Sprintf("The pass failed: %v; %s", unread, nextAfterFailure))
+		since := p.Now().UTC().Format(isoMillis)
+		if state.PassFailure != nil {
+			since = state.PassFailure.Since
+		}
+		next.PassFailure = &reconciler.PassFailure{Reason: unread.Error(), Since: since}
+		return p.Store.Save(next)
+	}
 	if p.Seen != nil {
-		snapshot.PassAt = p.Now().UTC().Format(isoMillis)
-		if err := p.Seen.Save(snapshot); err != nil {
+		in.snapshot.PassAt = p.Now().UTC().Format(isoMillis)
+		if err := p.Seen.Save(in.snapshot); err != nil {
 			since := p.Now().UTC().Format(isoMillis)
 			if state.PassFailure != nil {
 				since = state.PassFailure.Since
@@ -693,7 +702,13 @@ func (p Pass) crewFailed(held reconciler.State, shipID string, failure error) re
 }
 
 // observe is what runs: the sessions, what each in its launch window did, and for each entry whose session runs its inbox and turn. An inbox is watched only while its session runs, a crewing one from the moment its session runs (#473); its socket is opened again, as after the trierarch stopped, since its session keeps running and calls over it (decision 0026).
-func (p Pass) observe(ctx context.Context, state reconciler.State, running []sessions.Observed, snapshot *seen.Snapshot) (reconciler.Observed, map[string]string, error) {
+// seenInPass is what a pass saw of its watched ships for its snapshot, and the reads of their inboxes that failed.
+type seenInPass struct {
+	snapshot seen.Snapshot
+	unread   []error
+}
+
+func (p Pass) observe(ctx context.Context, state reconciler.State, running []sessions.Observed, in *seenInPass) (reconciler.Observed, map[string]string, error) {
 	observed := reconciler.Observed{Sessions: []reconciler.Session{}, Launches: map[string]reconciler.LaunchSeen{}, Ships: map[string]reconciler.Seen{}, StartProblems: map[string]string{}, FailureReasons: map[string]string{}}
 	versions := map[string]string{}
 	statusOf := map[string]string{}
@@ -771,10 +786,12 @@ func (p Pass) observe(ctx context.Context, state reconciler.State, running []ses
 		isHolding := turn.State == reconciler.TurnIdle && harness.IsHolding(entry)
 		inbox, err := p.Fleet.Inbox(entry.CrewToken)
 		if err != nil {
-			return observed, versions, err
+			// Seen as nothing waiting, so nothing is handed to it in this pass.
+			in.unread = append(in.unread, fmt.Errorf("read the inbox of %s (%s): %w", nameOf(entry), shipID, err))
+			continue
 		}
 		isKeyNotReady := entry.Login == "apiKey" && p.Logins != nil && !p.Logins.IsKeyReady(entry.Harness)
-		snapshot.Ships[shipID] = seen.Ship{
+		in.snapshot.Ships[shipID] = seen.Ship{
 			Inbox: seen.Inbox{Waiting: inbox.Waiting, Forced: inbox.Forced, SeenAt: p.Now().UTC().Format(isoMillis)},
 			Turn:  seen.Turn{State: turn.State, Since: turn.Since, SeenAt: turnAt},
 		}
@@ -1565,7 +1582,7 @@ func (p Pass) tellKeysNotReady(state reconciler.State) (reconciler.State, error)
 }
 
 // reconcile reads the requests, what runs and the ships' inboxes, saves what the reconciler made of them and answers the actions to carry out. It answers the latest state it saved, or was given, with the error.
-func (p Pass) reconcile(ctx context.Context, state reconciler.State, snapshot *seen.Snapshot) (reconciler.State, []reconciler.Action, error) {
+func (p Pass) reconcile(ctx context.Context, state reconciler.State, in *seenInPass) (reconciler.State, []reconciler.Action, error) {
 	requests, err := p.Fleet.AssignedRequests()
 	if err != nil {
 		return state, nil, err
@@ -1578,7 +1595,7 @@ func (p Pass) reconcile(ctx context.Context, state reconciler.State, snapshot *s
 	if err != nil {
 		return state, nil, err
 	}
-	observed, versions, err := p.observe(ctx, state, running, snapshot)
+	observed, versions, err := p.observe(ctx, state, running, in)
 	if err != nil {
 		return state, nil, err
 	}
