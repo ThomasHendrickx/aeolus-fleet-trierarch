@@ -1198,7 +1198,9 @@ func (p Pass) release(ctx context.Context, state reconciler.State, entry reconci
 
 // giveBack gives back a request it cannot crew, with why. The session of the entry it crewed with stops first; then, given back or refused, its workspace goes as a release's does, and the entry only after it, so a failed removal is tried again on the next pass, the request then no longer assigned here.
 func (p Pass) giveBack(state reconciler.State, shipID string, settingsVersion int, reason string, entry *reconciler.Entry) (reconciler.State, error) {
+	kept := ""
 	if entry != nil {
+		kept = p.keepGivenBackEnd(*entry, reason)
 		if err := p.stop(shipID); err != nil {
 			return state, err
 		}
@@ -1230,7 +1232,7 @@ func (p Pass) giveBack(state reconciler.State, shipID string, settingsVersion in
 		}
 	}
 	if refusal == nil {
-		p.Log(fmt.Sprintf("%s: given back, %s", shipID, given))
+		p.Log(fmt.Sprintf("%s: given back, %s%s", shipID, given, kept))
 	}
 	return state, nil
 }

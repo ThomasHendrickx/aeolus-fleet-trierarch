@@ -22,6 +22,30 @@ func (p Pass) keepEnd(entry reconciler.Entry, reason string) {
 }
 
 func (p Pass) writeEnd(entry reconciler.Entry, reason string) error {
+	end, err := p.endOf(entry, reason)
+	if err != nil {
+		return err
+	}
+	return ended.Write(p.Paths.Home, entry.ShipID, end)
+}
+
+// keepGivenBackEnd keeps the masked end of a session given back before its hold's files go (#728), and says where, or why not, for the give-back's log line; nothing without a home. A give-back goes on either way.
+func (p Pass) keepGivenBackEnd(entry reconciler.Entry, reason string) string {
+	if p.Paths.Home == "" {
+		return ""
+	}
+	end, err := p.endOf(entry, reason)
+	if err == nil {
+		err = ended.WriteGivenBack(p.Paths.Home, entry.ShipID, end)
+	}
+	if err != nil {
+		return "; its session's end could not be kept: " + err.Error()
+	}
+	return "; its session's end is kept in " + ended.GivenBackPath(p.Paths.Home, entry.ShipID)
+}
+
+// endOf is the session's end as it is now, masked: the reason, its facts and its last lines.
+func (p Pass) endOf(entry reconciler.Entry, reason string) (ended.End, error) {
 	now := p.Now()
 	if entry.LaunchedAt == "" {
 		entry.LaunchedAt = entry.Since
@@ -36,7 +60,7 @@ func (p Pass) writeEnd(entry reconciler.Entry, reason string) error {
 		end.ExitReason = masker.Line(reason)
 		view, err := shipview.Ship(p.Paths, entry.ShipID, now)
 		if err != nil {
-			return fmt.Errorf("read ship view for last end: %w", err)
+			return ended.End{}, fmt.Errorf("read ship view for last end: %w", err)
 		}
 		end.SessionID = view.Session.SessionID
 		end.Activity = view.Session.Activity
@@ -47,7 +71,7 @@ func (p Pass) writeEnd(entry reconciler.Entry, reason string) error {
 			}
 		}
 	}
-	return ended.Write(p.Paths.Home, entry.ShipID, end)
+	return end, nil
 }
 
 // removeEnd belongs to the same cleanup as the ship's folder.

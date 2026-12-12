@@ -116,7 +116,7 @@ const (
 	copilot      = "copilot"
 )
 
-// StderrEvent is the type of the line the hold keeps for each line Copilot writes on stderr, so the launch window reads what Copilot says before any event.
+// StderrEvent is the type of the line the hold keeps for each line Copilot or Codex writes on stderr, so the launch window reads what either says before any event, and a give-back keeps it (#728).
 const StderrEvent = "aeolus.stderr"
 
 type Options struct {
@@ -297,7 +297,7 @@ func (h *held) start(command []string) (*harness, error) {
 	run.Stdout = output
 	readers := []*os.File{stdout}
 	writers := []*os.File{output}
-	if h.options.Harness == copilot {
+	if h.options.Harness == copilot || h.options.Harness == codex {
 		stderr, errorOutput, err := os.Pipe()
 		if err != nil {
 			_ = stdout.Close()
@@ -344,7 +344,7 @@ func (h *held) start(command []string) (*harness, error) {
 	return started, nil
 }
 
-// stderrLine is the line the hold keeps for a line Copilot wrote on stderr.
+// stderrLine is the line the hold keeps for a line Copilot or Codex wrote on stderr.
 func stderrLine(line string) string {
 	var text strings.Builder
 	encoder := json.NewEncoder(&text)
