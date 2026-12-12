@@ -63,6 +63,27 @@ func TestAConfigurationNamingNoServerOrPluginListsNone(t *testing.T) {
 	}
 }
 
+func TestTheModelProviderCodexsConfigurationNamesIsRead(t *testing.T) {
+	cases := map[string]struct {
+		config string
+		want   string
+	}{
+		"named":     {`{"config":{"model_provider":"ollama"},"origins":{}}`, "ollama"},
+		"not named": {`{"config":{"model":"gpt-5.6-terra"},"origins":{}}`, ""},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			program, _, _ := anAppServerReadingConfig(t, c.config)
+
+			configured, err := AppServer{Program: program}.ConfiguredFor(t.TempDir(), nil)
+
+			if err != nil || configured.ModelProvider != c.want {
+				t.Fatalf("ConfiguredFor(%s) = %+v, %v, want model provider %q", c.config, configured, err, c.want)
+			}
+		})
+	}
+}
+
 func TestAConfigReadWithoutAConfigurationIsAnError(t *testing.T) {
 	program, _, _ := anAppServerReadingConfig(t, `{}`)
 

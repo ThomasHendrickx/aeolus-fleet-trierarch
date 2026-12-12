@@ -61,6 +61,7 @@ func (h *someHooks) TrustAeolusHooks(folder string) ([]string, error) {
 type someServers struct {
 	names     []string
 	plugins   []string
+	provider  string
 	askedFrom []string
 	askedWith [][]string
 	err       error
@@ -69,7 +70,7 @@ type someServers struct {
 func (s *someServers) ConfiguredFor(folder string, overrides []string) (Configured, error) {
 	s.askedFrom = append(s.askedFrom, folder)
 	s.askedWith = append(s.askedWith, overrides)
-	return Configured{McpServers: s.names, Plugins: s.plugins}, s.err
+	return Configured{McpServers: s.names, Plugins: s.plugins, ModelProvider: s.provider}, s.err
 }
 
 func aHarness(t *testing.T) (Harness, *aRuntime, *someHooks) {
@@ -216,6 +217,7 @@ func TestASessionOnAnAPIKeyHasTheProxyAsItsModelProviderAndAFreshTokenOfItsOwn(t
 		"-c", `model_providers.aeolus.base_url="http://127.0.0.1:41000/openai/v1"`,
 		"-c", `model_providers.aeolus.env_key="AEOLUS_MODEL_TOKEN"`,
 		"-c", `model_providers.aeolus.wire_api="responses"`,
+		"-c", `model_providers.aeolus.stream_idle_timeout_ms=25000`,
 		"-c", `model_provider="aeolus"`,
 	}
 	if want := CommandLine(append([]string{"-m", "gpt-5.6-terra"}, provider...), prompt.First("Review PR 12"), true); !slices.Equal(first.Command, want) {
@@ -229,9 +231,9 @@ func TestASessionOnAnAPIKeyHasTheProxyAsItsModelProviderAndAFreshTokenOfItsOwn(t
 	}
 }
 
-func TestASessionOnItsSubscriptionGetsNoModelProviderAndNoToken(t *testing.T) {
+// A model stream that stalls after its start shows no activity (#728): Codex's own idle timeout, five minutes, outlasts the launch window, so the session was given back before Codex retried or said why.
+func TestASessionOnItsSubscriptionReachesOpenAIThroughAProviderWhoseStalledStreamIsRetriedWithinTheLaunchWindow(t *testing.T) {
 	harness, running, _ := aHarness(t)
-	harness.ProxyURL = func() (string, bool) { return "http://127.0.0.1:41000", true }
 	entry := anEntry(t)
 	entry.Login = "subscription"
 
@@ -239,8 +241,39 @@ func TestASessionOnItsSubscriptionGetsNoModelProviderAndNoToken(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if slices.ContainsFunc(running.started[0].Command, func(word string) bool { return strings.Contains(word, "model_provider") }) || running.started[0].ProxyToken != nil {
-		t.Fatalf("started %+v, want no model provider and no token", running.started[0])
+	provider := []string{
+		"-c", `model_providers.aeolus-openai.name="OpenAI"`,
+		"-c", `model_providers.aeolus-openai.wire_api="responses"`,
+		"-c", `model_providers.aeolus-openai.requires_openai_auth=true`,
+		"-c", `model_providers.aeolus-openai.stream_idle_timeout_ms=25000`,
+		"-c", `model_provider="aeolus-openai"`,
+	}
+	if want := CommandLine(append([]string{"-m", "gpt-5.6-terra"}, provider...), prompt.First("Review PR 12"), true); !slices.Equal(running.started[0].Command, want) {
+		t.Fatalf("started %q, want %q", running.started[0].Command, want)
+	}
+	if running.started[0].ProxyToken != nil {
+		t.Fatalf("proxy token %+v, want none on its subscription", running.started[0].ProxyToken)
+	}
+}
+
+func TestASessionOnItsSubscriptionKeepsTheModelProviderItsConfigurationNames(t *testing.T) {
+	harness, running, _, listed := aHarnessListing(t)
+	listed.provider = "ollama"
+	entry := anEntry(t)
+	entry.Login = "subscription"
+
+	if err := harness.Launch(entry, true, "launch-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	if want := CommandLine([]string{"-m", "gpt-5.6-terra"}, prompt.First("Review PR 12"), true); !slices.Equal(running.started[0].Command, want) {
+		t.Fatalf("started %q, want %q, the configuration's own provider left as it is", running.started[0].Command, want)
+	}
+}
+
+func TestAStalledStreamTimesOutInTimeForOneRetryWithinTheLaunchWindow(t *testing.T) {
+	if 2*StreamIdleTimeout >= reconciler.LaunchWindow {
+		t.Fatalf("stream idle timeout %v, want under half the launch window %v, so a stalled first stream is retried with time left to show activity", StreamIdleTimeout, reconciler.LaunchWindow)
 	}
 }
 
