@@ -94,7 +94,8 @@ func TestWakeStreamLooksForLostWakesWithoutReopening(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	// The fifth look ends the watch; the deadline only keeps a broken watch from hanging, so a loaded runner cannot end it early.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	looks := 0
 	client := Client{URL: server.URL, wakeTiming: &wakeTiming{silence: 50 * time.Millisecond, safety: 20 * time.Millisecond}}
