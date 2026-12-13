@@ -97,7 +97,7 @@ type Paths struct {
 	Repositories string
 	// Guard holds a guard folder per ship, `guard/<shipId>/`, apart from the ship folders: its rules, its session's settings and its refusals, which a ship folder's removal and sweep never touch.
 	Guard string
-	// ScratchLinks holds a short link per ship to its scratch folder, `~/.aeolus/t/<name>`, which its session's TMPDIR names: under
+	// ScratchLinks holds, on macOS, a short link per host session to its ship's scratch folder, `~/.aeolus/t/<name>`, which its TMPDIR names: under
 	// `~/.aeolus/trierarch/` a socket made in TMPDIR would pass macOS's 104 bytes (#731).
 	ScratchLinks string
 }
