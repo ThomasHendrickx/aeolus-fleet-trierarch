@@ -11,6 +11,8 @@
 package sessions
 
 import (
+	"crypto/sha256"
+	"encoding/base32"
 	"errors"
 	"fmt"
 	"maps"
@@ -102,6 +104,9 @@ type Runtime struct {
 	McpIdentity func() (mcpconfiguration.Identity, bool)
 	// HeldAs is what the hold runs for a session, once the ship's last session is stopped and its folder is new: the session as it is when nil. A container runtime's hold runs the runtime's run of it (H18).
 	HeldAs func(session Start, files hold.Files) (Start, error)
+	// ScratchLinks is the folder of the short links to the ships' scratch folders, which a session's TMPDIR names when it is set: a
+	// socket made under TMPDIR then fits macOS's 104 bytes (#731). Empty sets TMPDIR to the scratch folder itself.
+	ScratchLinks string
 }
 
 // Launch is what a session's start goes through on Linux under a systemd unit, which sets INVOCATION_ID: a systemd scope of its own, expanding no variable in the command where systemd-run can be told so (from systemd 254).
@@ -222,6 +227,51 @@ func MakeScratch(shipFolder string) (string, error) {
 	return scratch, nil
 }
 
+// scratchLinkName is the six characters of a ship's link in the scratch links: base32 of its id's SHA-256, one name per ship.
+func scratchLinkName(shipID string) string {
+	sum := sha256.Sum256([]byte(shipID))
+	return strings.ToLower(base32.StdEncoding.EncodeToString(sum[:]))[:6]
+}
+
+// linkScratch points the ship's link in links at its scratch folder and answers the link's path. Its writes land in the scratch folder,
+// inside the guard's boundary, which judges a path as its links resolve. The links of ships whose scratch folder is gone, released
+// since, are removed.
+func linkScratch(links string, shipID string, scratch string) (string, error) {
+	if err := os.MkdirAll(links, 0o700); err != nil {
+		return "", fmt.Errorf("make the scratch links folder: %w", err)
+	}
+	removeDanglingLinks(links)
+	link := filepath.Join(links, scratchLinkName(shipID))
+	// Made beside it, then renamed over it: a link that is there is replaced at once.
+	made := link + ".new"
+	_ = os.Remove(made)
+	if err := os.Symlink(scratch, made); err != nil {
+		return "", fmt.Errorf("link the scratch folder: %w", err)
+	}
+	if err := os.Rename(made, link); err != nil {
+		_ = os.Remove(made)
+		return "", fmt.Errorf("link the scratch folder: %w", err)
+	}
+	return link, nil
+}
+
+// removeDanglingLinks removes each link in links whose target is gone; it removes nothing else.
+func removeDanglingLinks(links string) {
+	entries, err := os.ReadDir(links)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		path := filepath.Join(links, entry.Name())
+		if entry.Type()&os.ModeSymlink == 0 {
+			continue
+		}
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			_ = os.Remove(path)
+		}
+	}
+}
+
 // Start starts the ship's session under a hold of its own, its last one stopped first, and returns once the hold answers.
 func (r Runtime) Start(session Start) error {
 	if err := r.Stop(session.ShipID); err != nil {
@@ -238,6 +288,11 @@ func (r Runtime) Start(session Start) error {
 		scratch, err := MakeScratch(session.ShipFolder)
 		if err != nil {
 			return err
+		}
+		if r.ScratchLinks != "" {
+			if scratch, err = linkScratch(r.ScratchLinks, session.ShipID, scratch); err != nil {
+				return err
+			}
 		}
 		session.Env = maps.Clone(session.Env)
 		if session.Env == nil {
