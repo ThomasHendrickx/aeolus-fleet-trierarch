@@ -180,3 +180,62 @@ func TestACommandRunOnceWhoseContainerCleanupStallsIsAnErrorSoonAfterItsDeadline
 		t.Fatalf("RunOnce = %v after %v, want an error soon after its deadline whatever its cleanup does", err, took)
 	}
 }
+
+func TestOneOffGuardContainersReceiveASocketTokenOnlyWhileRunning(t *testing.T) {
+	for _, name := range []string{"self-check", "proof"} {
+		t.Run(name, func(t *testing.T) {
+			r, _ := aContainerRuntime(t)
+			shipFolder := filepath.Join(t.TempDir(), scout)
+			binary, calls, _ := aRecordingBinary(t, "", 0, "0")
+			r.Binary, r.Run = binary, nil
+			tokenFile := filepath.Join(filepath.Dir(binary), "received")
+			ready := tokenFile + ".ready"
+			reply := tokenFile + ".continue"
+			content := readFile(t, binary)
+			script := "printf '%s' \"${AEOLUS_SOCKET_TOKEN:-}\" > '" + tokenFile + "'\n" +
+				"touch '" + ready + "'\n" +
+				"while [ ! -f '" + reply + "' ]; do sleep 0.01; done\n"
+			content = strings.Replace(content, "cat >", script+"cat >", 1)
+			if err := os.WriteFile(binary, []byte(content), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(SocketTokenVariable, "")
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				if name == "proof" {
+					_, _ = r.RunOnce(ctx, scout, shipFolder, shipFolder, 12345, nil, []string{"true"})
+				} else {
+					_, _ = r.RunHook(ctx, scout, shipFolder, shipFolder, "true", nil)
+				}
+			}()
+			t.Cleanup(func() { cancel(); <-done })
+			for {
+				if _, err := os.Stat(ready); err == nil {
+					break
+				}
+				select {
+				case <-done:
+					t.Fatal("one-off container exited before recording its environment")
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+			token := readFile(t, tokenFile)
+			if token == "" || SocketTokenOf(r.Holds.Sessions, scout) != token {
+				t.Error("the one-off container's token must match the ship socket's token")
+			}
+			if token != "" && strings.Contains(readFile(t, calls), token) {
+				t.Error("the one-off container's token appears in runtime arguments")
+			}
+			if err := os.WriteFile(reply, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			<-done
+			if SocketTokenOf(r.Holds.Sessions, scout) != "" {
+				t.Error("the one-off container's token survived its exit")
+			}
+		})
+	}
+}
