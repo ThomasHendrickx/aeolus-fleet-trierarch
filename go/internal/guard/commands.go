@@ -20,8 +20,8 @@ func isHarness(name string) bool {
 // unknown arity cannot establish that a subsequent word is a script.
 var interpreterSwitches = map[string][]string{
 	"python":  {"-B", "-E", "-I", "-O", "-OO", "-P", "-q", "-s", "-S", "-u", "-v"},
-	"node":    {"--no-warnings", "--trace-warnings", "--enable-source-maps", "--experimental-strip-types"},
-	"nodejs":  {"--no-warnings", "--trace-warnings", "--enable-source-maps", "--experimental-strip-types"},
+	"node":    {"--no-warnings", "--trace-warnings", "--enable-source-maps", "--experimental-strip-types", "--input-type=module", "--input-type=commonjs"},
+	"nodejs":  {"--no-warnings", "--trace-warnings", "--enable-source-maps", "--experimental-strip-types", "--input-type=module", "--input-type=commonjs"},
 	"ruby":    {"-w", "-v"},
 	"perl":    {"-w", "-W", "-T", "-t"},
 	"php":     {"-n", "-q"},
