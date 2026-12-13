@@ -1,7 +1,8 @@
-import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { type ChildProcess, spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 import { expect, inject, it } from 'vitest';
@@ -142,7 +143,7 @@ it.each(['ignore', 'exit', 'interrupt', 'external'])('stops a machine command an
 }, 60_000);
 
 
-it.each(['success', 'failure', 'timeout'])('fails a test that leaves a process running under its machine after a test %s, and stops that process (#734)', async (ending) => {
+it.each(['success', 'failure', 'timeout'])('fails a test that leaves a process its machine started running after a test %s, and stops that process (#734)', async (ending) => {
   const folder = mkdtempSync(join(tmpdir(), 'stray-cleanup-'));
   const pidsFile = join(folder, 'pids');
   const config = join(ROOT, 'contract', 'fixtures', 'process-cleanup', 'stray-vitest.config.ts');
@@ -170,3 +171,90 @@ it.each(['success', 'failure', 'timeout'])('fails a test that leaves a process r
     rmSync(folder, { recursive: true, force: true });
   }
 }, 60_000);
+
+
+/** Runs a fixture's own Vitest run to its end, with the environment given, and says its exit code and output. */
+async function aFixtureRun(config: string, env: Readonly<Record<string, string>>): Promise<{ exited: number | null; output: string }> {
+  const child = spawn(process.execPath, [VITEST, 'run', '--config', join(ROOT, 'contract', 'fixtures', 'process-cleanup', config)], {
+    cwd: ROOT,
+    env: { ...process.env, ...env, NO_COLOR: '1' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let output = '';
+  child.stdout.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+  child.stderr.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+  const exited = await new Promise<number | null>((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', resolve);
+  });
+  return { exited, output };
+}
+
+it('leaves running a process of the same user it never started that names the machine in its command line (#734)', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'outsider-cleanup-'));
+  const pidsFile = join(folder, 'pids');
+  let outsider: ChildProcess | undefined;
+  const watching = (async () => {
+    for (let look = 0; look < 1_200 && !existsSync(pidsFile); look++) await wait(50);
+    const { home } = z.object({ home: z.string() }).parse(JSON.parse(readFileSync(pidsFile, 'utf8')));
+    // Started by this test, outside the fixture's run, as a person's `tail -f` of a file in the machine would be.
+    outsider = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', join(home, 'log')], { stdio: 'ignore' });
+    await new Promise((resolve) => outsider?.once('spawn', resolve));
+    writeFileSync(`${pidsFile}.outsider`, '');
+  })();
+  try {
+    const { exited, output } = await aFixtureRun('outsider-vitest.config.ts', { AEOLUS_TRIERARCH_UNDER_TEST: join(ROOT, 'contract', 'fixtures', 'process-cleanup', 'ignores-interrupt.sh'), PROCESS_CLEANUP_PIDS: pidsFile });
+    await watching;
+    expect(exited, output).toBe(0);
+    expect(outsider?.exitCode, output).toBeNull();
+    expect(outsider?.signalCode, output).toBeNull();
+  } finally {
+    outsider?.kill('SIGKILL');
+    rmSync(folder, { recursive: true, force: true });
+  }
+}, 120_000);
+
+it('starts no command a timed-out test launches once its teardown began, and leaves none running (#734)', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'late-cleanup-'));
+  const pidsFile = join(folder, 'pids');
+  let started: RecordedProcess[] = [];
+  try {
+    const { exited, output } = await aFixtureRun('late-vitest.config.ts', { AEOLUS_TRIERARCH_UNDER_TEST: join(ROOT, 'contract', 'fixtures', 'process-cleanup', 'slow-uninstall.sh'), PROCESS_CLEANUP_PIDS: pidsFile });
+    const outcome = existsSync(pidsFile) ? z.union([z.object({ refused: z.string() }), z.object({ started: z.array(processSchema) })]).parse(JSON.parse(readFileSync(pidsFile, 'utf8'))) : undefined;
+    started = outcome !== undefined && 'started' in outcome ? outcome.started : [];
+    expect(exited, output).toBe(1);
+    const refusal = outcome !== undefined && 'refused' in outcome ? outcome.refused : `launched: ${JSON.stringify(outcome)}`;
+    expect(refusal, output).toContain('teardown');
+    expect(started.filter(isRunning), output).toEqual([]);
+  } finally {
+    for (const recorded of started) if (isRunning(recorded)) process.kill(recorded.pid, 'SIGKILL');
+    rmSync(folder, { recursive: true, force: true });
+  }
+}, 120_000);
+
+it('stops what a killed run started, without another run starting (#734)', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'killed-cleanup-'));
+  const pidsFile = join(folder, 'pids');
+  // The fixture's run is a run of its own: none of this run's folders, record or marker.
+  const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined && !['TRIERARCH_TEST_RUN', 'TRIERARCH_TEST_SHORT_FOLDER', PROCESS_RECORD_VARIABLE].includes(entry[0])));
+  const child = spawn(process.execPath, [VITEST, 'run', '--config', join(ROOT, 'contract', 'fixtures', 'process-cleanup', 'killed-vitest.config.ts')], {
+    cwd: ROOT,
+    env: { ...env, PROCESS_CLEANUP_PIDS: pidsFile, NO_COLOR: '1' },
+    stdio: 'ignore',
+  });
+  const exited = new Promise((resolve) => child.once('close', resolve));
+  let started: RecordedProcess | undefined;
+  try {
+    await expect.poll(() => existsSync(pidsFile), { timeout: 60_000 }).toBe(true);
+    started = processSchema.parse(JSON.parse(readFileSync(pidsFile, 'utf8')));
+    expect(isRunning(started)).toBe(true);
+    child.kill('SIGKILL');
+    await exited;
+    const recorded = started;
+    await expect.poll(() => isRunning(recorded), { timeout: 20_000 }).toBe(false);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    if (started !== undefined && isRunning(started)) process.kill(started.pid, 'SIGKILL');
+    rmSync(folder, { recursive: true, force: true });
+  }
+}, 120_000);
