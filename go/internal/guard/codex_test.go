@@ -140,6 +140,32 @@ func TestAnInterpreterNeedsALiteralProgramAndCannotStartInteractiveWithRules(t *
 	}
 }
 
+func TestNodeInputTypePreservesLiteralProgramRequirement(t *testing.T) {
+	checker, _ := aChecker(aSet("rules", "abcdef1", `{}`))
+	const stdin = "Refused by the guard: unresolvable: reads commands from stdin."
+	for _, test := range []struct {
+		command, refusal string
+	}{
+		{"node --input-type=module -e 'export {}' -- value", ""},
+		{"node --input-type=commonjs -e '0' -- value", ""},
+		{"nodejs --input-type=module -e 'export {}' -- value", ""},
+		{"node --input-type=module", stdin},
+		{"node --input-type=commonjs -e", stdin},
+		{"node --input-type=module -", stdin},
+		{"node --input-type=module -i", stdin},
+		{"node --input-type=unknown -e '0'", stdin},
+		{`node --input-type=module -e "$CODE" -- value`, `Refused by the guard: unresolvable: node -e of "$CODE".`},
+	} {
+		t.Run(test.command, func(t *testing.T) {
+			if test.refusal == "" {
+				allowed(t, checker, aShellCall(test.command))
+			} else {
+				refusedAs(t, checker, aShellCall(test.command), test.refusal)
+			}
+		})
+	}
+}
+
 func TestCodexChecksIndentedPatchHeadersAndPreservesThePathCodexUses(t *testing.T) {
 	checker, _ := aChecker()
 	checker.Harness = "codex"
