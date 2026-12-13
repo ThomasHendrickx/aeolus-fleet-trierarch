@@ -1,5 +1,6 @@
 // Package paths is where the trierarch keeps its files (docs/architecture.md,
-// "Files on the machine"): everything under `~/.aeolus/trierarch/`. Every
+// "Files on the machine"): everything under `~/.aeolus/trierarch/` but the
+// short links to the ships' scratch folders, in `~/.aeolus/t/`. Every
 // ship's files are in its own folder under `ships/`, `ships/<shipId>/`, and no
 // secret is in one: the trierarch's own files, its tokens for its ships among
 // them, sit beside `ships/`. The configuration's path can be moved with
@@ -96,6 +97,9 @@ type Paths struct {
 	Repositories string
 	// Guard holds a guard folder per ship, `guard/<shipId>/`, apart from the ship folders: its rules, its session's settings and its refusals, which a ship folder's removal and sweep never touch.
 	Guard string
+	// ScratchLinks holds, on macOS, a short link per host session to its ship's scratch folder, `~/.aeolus/t/<name>`, which its TMPDIR names: under
+	// `~/.aeolus/trierarch/` a socket made in TMPDIR would pass macOS's 104 bytes (#731).
+	ScratchLinks string
 }
 
 // Of the user's home folder, with the configuration at config when it is not empty.
@@ -136,5 +140,6 @@ func Of(homeDirectory string, config string) Paths {
 		SealingKey:   filepath.Join(home, "sealing-key"),
 		Repositories: filepath.Join(home, "repositories"),
 		Guard:        filepath.Join(home, "guard"),
+		ScratchLinks: filepath.Join(homeDirectory, ".aeolus", "t"),
 	}
 }

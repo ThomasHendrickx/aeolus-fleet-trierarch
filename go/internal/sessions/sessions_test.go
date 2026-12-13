@@ -525,3 +525,142 @@ func TestASessionWritesInItsShipsScratchFolderThroughTmpdir(t *testing.T) {
 		t.Fatalf("TMPDIR is %q, want %q", got, scratch)
 	}
 }
+
+// startedInTemp starts the ship's session writing through TMPDIR, its ship's folder shipFolder, and answers the TMPDIR it saw.
+func startedInTemp(t *testing.T, runtime Runtime, shipID string, shipFolder string) string {
+	t.Helper()
+	folder := t.TempDir()
+	t.Cleanup(func() { _ = runtime.Stop(shipID) })
+	if err := runtime.Start(Start{ShipID: shipID, Folder: folder, ShipFolder: shipFolder, Harness: "claude-code", Command: []string{"sh", "-c", writesInTemp}}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the harness's TMPDIR", func() bool { return read(filepath.Join(folder, "harness.tmpdir")) != "" })
+	return read(filepath.Join(folder, "harness.tmpdir"))
+}
+
+func TestASessionsTmpdirIsAShortLinkToItsShipsScratchFolder(t *testing.T) {
+	runtime := aRuntime(t)
+	runtime.ScratchLinks = t.TempDir()
+	shipFolder := t.TempDir()
+
+	tmpdir := startedInTemp(t, runtime, scout, shipFolder)
+
+	// Six characters after the links' folder: a socket under TMPDIR fits macOS's 104 bytes (#731).
+	if filepath.Dir(tmpdir) != runtime.ScratchLinks || len(filepath.Base(tmpdir)) != 6 {
+		t.Fatalf("TMPDIR is %q, want a six-character name in %q", tmpdir, runtime.ScratchLinks)
+	}
+	eventually(t, "the harness's note in the scratch folder", func() bool { return read(filepath.Join(shipFolder, ".scratch", "note")) == "kept" })
+}
+
+func TestTwoShipsSessionsHaveTmpdirsOfTheirOwn(t *testing.T) {
+	runtime := aRuntime(t)
+	runtime.ScratchLinks = t.TempDir()
+	other := "shp_01other0000000000000000000"
+
+	first := startedInTemp(t, runtime, scout, t.TempDir())
+	second := startedInTemp(t, runtime, other, t.TempDir())
+
+	if first == second {
+		t.Fatalf("both ships' TMPDIR is %q, want one each", first)
+	}
+}
+
+func TestAStartRemovesALeftLinkWhoseScratchFolderIsGone(t *testing.T) {
+	runtime := aRuntime(t)
+	runtime.ScratchLinks = t.TempDir()
+	left := filepath.Join(runtime.ScratchLinks, "gone00")
+	if err := os.Symlink(filepath.Join(t.TempDir(), "released", ".scratch"), left); err != nil {
+		t.Fatal(err)
+	}
+
+	startedInTemp(t, runtime, scout, t.TempDir())
+
+	if _, err := os.Lstat(left); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the released ship's link %s: %v, want it removed", left, err)
+	}
+}
+
+// names answers the given link names in turn, as a runtime's LinkName.
+func names(given ...string) func() string {
+	next := 0
+	return func() string {
+		name := given[next%len(given)]
+		next++
+		return name
+	}
+}
+
+func TestEachSessionOfAShipHasALinkOfItsOwn(t *testing.T) {
+	runtime := aRuntime(t)
+	runtime.ScratchLinks = t.TempDir()
+	runtime.LinkName = names("first1", "secnd2")
+	shipFolder := t.TempDir()
+
+	first := startedInTemp(t, runtime, scout, shipFolder)
+	second := startedInTemp(t, runtime, scout, shipFolder)
+
+	if first != filepath.Join(runtime.ScratchLinks, "first1") || second != filepath.Join(runtime.ScratchLinks, "secnd2") {
+		t.Fatalf("the two sessions' TMPDIR are %q and %q, want first1 then secnd2", first, second)
+	}
+}
+
+func TestAStartLeavesALinkOfTheSameNameToAnotherShipsScratchFolderAlone(t *testing.T) {
+	runtime := aRuntime(t)
+	runtime.ScratchLinks = t.TempDir()
+	runtime.LinkName = names("taken1", "free02")
+	others := filepath.Join(t.TempDir(), ".scratch")
+	if err := os.MkdirAll(others, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	taken := filepath.Join(runtime.ScratchLinks, "taken1")
+	if err := os.Symlink(others, taken); err != nil {
+		t.Fatal(err)
+	}
+
+	tmpdir := startedInTemp(t, runtime, scout, t.TempDir())
+
+	if target, err := os.Readlink(taken); err != nil || target != others {
+		t.Fatalf("the other ship's link points at %q (%v), want %q", target, err, others)
+	}
+	if tmpdir != filepath.Join(runtime.ScratchLinks, "free02") {
+		t.Fatalf("TMPDIR is %q, want the next free name free02", tmpdir)
+	}
+}
+
+func TestAStopRemovesItsSessionsLink(t *testing.T) {
+	runtime := aRuntime(t)
+	runtime.ScratchLinks = t.TempDir()
+	link := startedInTemp(t, runtime, scout, t.TempDir())
+
+	if err := runtime.Stop(scout); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Lstat(link); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the stopped session's link %s: %v, want it removed", link, err)
+	}
+}
+
+func TestAStopLeavesItsLinksNameAloneOnceItPointsAtAnotherShipsScratchFolder(t *testing.T) {
+	runtime := aRuntime(t)
+	runtime.ScratchLinks = t.TempDir()
+	link := startedInTemp(t, runtime, scout, t.TempDir())
+	others := filepath.Join(t.TempDir(), ".scratch")
+	if err := os.MkdirAll(others, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(others, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := runtime.Stop(scout); err != nil {
+		t.Fatal(err)
+	}
+
+	if target, err := os.Readlink(link); err != nil || target != others {
+		t.Fatalf("the other ship's link points at %q (%v), want %q", target, err, others)
+	}
+}

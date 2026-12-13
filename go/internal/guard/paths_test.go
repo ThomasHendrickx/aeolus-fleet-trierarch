@@ -180,6 +180,17 @@ func TestABashWriteThroughTheSessionsTmpdirRunsUnderARuleSetWhileACheckoutWriteI
 	refusedAs(t, checker, aShellCall(`TMPDIR=/tmp; echo x > $TMPDIR/note`), "Refused by the guard: outside the boundary: /tmp/note.")
 }
 
+func TestAWriteThroughTheSessionsShortTmpdirLinkLandsInsideTheBoundaryWhileTheLinkItselfIsOutside(t *testing.T) {
+	checker, _ := aChecker()
+	link := "/home/crew/.aeolus/t/abcdef"
+	checker.Links = memoryLinks{link: shipFolder + "/.scratch"}
+	checker.Tmp = link
+
+	allowed(t, checker, aShellCall(`echo x > "$TMPDIR/note"`))
+	allowed(t, checker, aWrite(link+"/sockets1/fleet.sock"))
+	refusedAs(t, checker, aShellCall(`rm "$TMPDIR"`), "Refused by the guard: outside the boundary: "+link+".")
+}
+
 func TestABashWriteThroughTmpdirIsUnresolvableWhenTheSessionSetsNone(t *testing.T) {
 	checker, _ := aChecker(aSet("empty", "abcdef1", `{}`))
 

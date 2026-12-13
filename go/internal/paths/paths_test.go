@@ -59,3 +59,11 @@ func TestTheGuardFoldersAreApartFromTheShipsFolders(t *testing.T) {
 		t.Fatalf("Guard = %q", at.Guard)
 	}
 }
+
+func TestTheScratchLinksAreAShortFolderInAeolusBesideTheTrierarchsFolder(t *testing.T) {
+	at := Of("/home/me", "")
+
+	if at.ScratchLinks != "/home/me/.aeolus/t" {
+		t.Fatalf("ScratchLinks = %q, want /home/me/.aeolus/t", at.ScratchLinks)
+	}
+}

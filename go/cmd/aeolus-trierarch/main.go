@@ -555,10 +555,19 @@ func (k keptGuardRules) Forget(ctx context.Context, shipID string) error {
 // sessionImage is the session image release.yml publishes with each version (decision 0011, 0039).
 const sessionImage = "ghcr.io/thomashendrickx/aeolus-session"
 
+// scratchLinksOn is the folder of the short links a host session's TMPDIR names on platform: on macOS only, where a socket's path
+// has 104 bytes and one under the scratch folder passes them (#731). Elsewhere none: TMPDIR is the scratch folder itself.
+func scratchLinksOn(platform string, at paths.Paths) string {
+	if platform != "darwin" {
+		return ""
+	}
+	return at.ScratchLinks
+}
+
 // sessionRuntime is what the configuration's session runtime picks (decision 0039): each session under a hold, the trierarch program run as `hold`, in a systemd scope of its own under the service; in containers, a container per ship that its hold runs, from the image of the trierarch's own version, with the configured binary and caps and the machine's model token. A session started with MCP servers is bound to the fleet and plugin ship of the MCP configuration applied.
 func sessionRuntime(at paths.Paths, program string, configuration config.Configuration) runningSessions {
 	configured := configuration.Runtime
-	holds := sessions.Runtime{Sessions: at.Sessions, Program: []string{program}, Version: cli.Version, Launch: sessions.Launch(runtime.GOOS, os.Getenv("INVOCATION_ID"), sessions.SystemdVersion()), BootedAt: sessions.BootedAt}
+	holds := sessions.Runtime{Sessions: at.Sessions, Program: []string{program}, Version: cli.Version, Launch: sessions.Launch(runtime.GOOS, os.Getenv("INVOCATION_ID"), sessions.SystemdVersion()), BootedAt: sessions.BootedAt, ScratchLinks: scratchLinksOn(runtime.GOOS, at)}
 	holds.McpIdentity = heldMcpConfigurationOf(at).Identity
 	if !isInContainers(configured) {
 		return holds
