@@ -140,3 +140,33 @@ it.each(['ignore', 'exit', 'interrupt', 'external'])('stops a machine command an
     rmSync(folder, { recursive: true, force: true });
   }
 }, 60_000);
+
+
+it.each(['success', 'failure', 'timeout'])('fails a test that leaves a process running under its machine after a test %s, and stops that process (#734)', async (ending) => {
+  const folder = mkdtempSync(join(tmpdir(), 'stray-cleanup-'));
+  const pidsFile = join(folder, 'pids');
+  const config = join(ROOT, 'contract', 'fixtures', 'process-cleanup', 'stray-vitest.config.ts');
+  const program = join(ROOT, 'contract', 'fixtures', 'process-cleanup', 'ignores-interrupt.sh');
+  const child = spawn(process.execPath, [VITEST, 'run', '--config', config], {
+    cwd: ROOT,
+    env: { ...process.env, AEOLUS_TRIERARCH_UNDER_TEST: program, PROCESS_CLEANUP_PIDS: pidsFile, PROCESS_CLEANUP_ENDING: ending, NO_COLOR: '1' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let output = '';
+  child.stdout.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+  child.stderr.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+  const exited = await new Promise<number | null>((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', resolve);
+  });
+  const stray = existsSync(pidsFile) ? processSchema.parse(JSON.parse(readFileSync(pidsFile, 'utf8'))) : undefined;
+  try {
+    expect(exited, output).toBe(1);
+    expect(stray, output).toBeDefined();
+    expect(output).toMatch(new RegExp(`left 1 process running under its machine.*process ${String(stray?.pid)} \\(sleep 600\\)`, 'su'));
+    expect([stray].filter((recorded) => recorded !== undefined && isRunning(recorded)), output).toEqual([]);
+  } finally {
+    if (stray !== undefined && isRunning(stray)) process.kill(stray.pid, 'SIGKILL');
+    rmSync(folder, { recursive: true, force: true });
+  }
+}, 60_000);
