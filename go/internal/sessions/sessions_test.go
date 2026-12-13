@@ -525,3 +525,61 @@ func TestASessionWritesInItsShipsScratchFolderThroughTmpdir(t *testing.T) {
 		t.Fatalf("TMPDIR is %q, want %q", got, scratch)
 	}
 }
+
+// startedInTemp starts the ship's session writing through TMPDIR, its ship's folder shipFolder, and answers the TMPDIR it saw.
+func startedInTemp(t *testing.T, runtime Runtime, shipID string, shipFolder string) string {
+	t.Helper()
+	folder := t.TempDir()
+	t.Cleanup(func() { _ = runtime.Stop(shipID) })
+	if err := runtime.Start(Start{ShipID: shipID, Folder: folder, ShipFolder: shipFolder, Harness: "claude-code", Command: []string{"sh", "-c", writesInTemp}}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the harness's TMPDIR", func() bool { return read(filepath.Join(folder, "harness.tmpdir")) != "" })
+	return read(filepath.Join(folder, "harness.tmpdir"))
+}
+
+func TestASessionsTmpdirIsAShortLinkToItsShipsScratchFolder(t *testing.T) {
+	runtime := aRuntime(t)
+	runtime.ScratchLinks = t.TempDir()
+	shipFolder := t.TempDir()
+
+	tmpdir := startedInTemp(t, runtime, scout, shipFolder)
+
+	// Six characters after the links' folder: a socket under TMPDIR fits macOS's 104 bytes (#731).
+	if filepath.Dir(tmpdir) != runtime.ScratchLinks || len(filepath.Base(tmpdir)) != 6 {
+		t.Fatalf("TMPDIR is %q, want a six-character name in %q", tmpdir, runtime.ScratchLinks)
+	}
+	eventually(t, "the harness's note in the scratch folder", func() bool { return read(filepath.Join(shipFolder, ".scratch", "note")) == "kept" })
+}
+
+func TestTwoShipsSessionsHaveTmpdirsOfTheirOwn(t *testing.T) {
+	runtime := aRuntime(t)
+	runtime.ScratchLinks = t.TempDir()
+	other := "shp_01other0000000000000000000"
+
+	first := startedInTemp(t, runtime, scout, t.TempDir())
+	second := startedInTemp(t, runtime, other, t.TempDir())
+
+	if first == second {
+		t.Fatalf("both ships' TMPDIR is %q, want one each", first)
+	}
+}
+
+func TestAStartRemovesTheLinkOfAShipWhoseScratchFolderIsGone(t *testing.T) {
+	runtime := aRuntime(t)
+	runtime.ScratchLinks = t.TempDir()
+	released := t.TempDir()
+	left := startedInTemp(t, runtime, "shp_01released0000000000000000", released)
+	if err := runtime.Stop("shp_01released0000000000000000"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(released); err != nil {
+		t.Fatal(err)
+	}
+
+	startedInTemp(t, runtime, scout, t.TempDir())
+
+	if _, err := os.Lstat(left); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the released ship's link %s: %v, want it removed", left, err)
+	}
+}
