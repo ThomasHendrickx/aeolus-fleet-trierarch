@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +8,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { onTestFinished, TestRunner } from 'vitest';
 
 import { aShortFolder } from '../../scripts/support/test-folders.js';
-import { descendantsOf, PROCESS_RECORD_VARIABLE, recordTestProcess, stopDescendants, stopProcess } from '../../scripts/support/test-process.js';
+import { descendantsOf, liveTreesOf, PROCESS_RECORD_VARIABLE, procfs, readRecord, recordTestProcess, startOf, stopDescendants, stopProcess, stopRecordedProcesses, stopTree, type RecordedProcess as StartedProcess } from '../../scripts/support/test-process.js';
 import { timingVariablesOf, type Timings } from './timings.js';
 import { TRIERARCH_UNDER_TEST } from './trierarch-under-test.js';
 
@@ -129,31 +129,32 @@ async function stopRecorded(recorded: RecordedProcess | undefined): Promise<void
   for (let attempt = 0; attempt < 100 && isRunning(); attempt++) await wait(50);
 }
 
-/** Stops a recorded process and its descendants only while its PID still names it. */
-function stopRecordedTree(recorded: RecordedProcess): void {
+/** Stops a recorded process and its descendants only while its PID still names it, and waits until they ended. */
+async function stopRecordedTree(recorded: RecordedProcess): Promise<void> {
+  let parent: number;
   try {
     const stat = readFileSync(`/proc/${String(recorded.pid)}/stat`, 'utf8');
     const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-    if (fields[19] === recorded.start) stopProcess(recorded.pid, Number(fields[1]));
-  } catch { /* The process already ended. */ }
+    if (fields[19] !== recorded.start) return;
+    parent = Number(fields[1]);
+  } catch { return; /* The process already ended. */ }
+  await stopTree(recorded.pid, parent);
 }
 
-/** Stops holds whose PID files and command lines identify this machine's sessions. */
-function stopHolds(home: string): void {
+/** Stops holds whose PID files and command lines identify this machine's sessions, and waits until they ended. */
+async function stopHolds(home: string): Promise<void> {
   const sessions = join(home, '.aeolus', 'trierarch', 'sessions');
   if (!existsSync(sessions)) return;
-  for (const entry of readdirSync(sessions)) {
+  const holds = readdirSync(sessions).flatMap((entry) => {
     try {
       const pid = Number(readFileSync(join(sessions, entry, 'hold.pid'), 'utf8'));
       const recorded = recordProcess(pid);
-      if (recorded === undefined) continue;
+      if (recorded === undefined) return [];
       const words = readFileSync(`/proc/${String(pid)}/cmdline`, 'utf8').split('\0');
-      if (!words.includes('hold') || words[words.indexOf('--sessions') + 1] !== sessions) continue;
-      const stat = readFileSync(`/proc/${String(pid)}/stat`, 'utf8');
-      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-      if (fields[19] === recorded.start) stopProcess(pid, Number(fields[1]));
-    } catch { /* The hold already ended or has no PID file. */ }
-  }
+      return words.includes('hold') && words[words.indexOf('--sessions') + 1] === sessions ? [recorded] : [];
+    } catch { return []; /* The hold already ended or has no PID file. */ }
+  });
+  await Promise.all(holds.map(stopRecordedTree));
 }
 
 /** Ends what a test started once it finishes; outside a test, such as a script making a machine, its caller ends it. */
@@ -169,8 +170,8 @@ export function runProgram(command: readonly string[], at: { cwd: string; env: R
     recordTestProcess(child.pid);
     at.onStarted?.(child);
     if (at.shouldRegisterCleanup !== false) {
-      whenTestFinishes(() => {
-        if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) stopProcess(child.pid, process.pid);
+      whenTestFinishes(async () => {
+        if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) await stopTree(child.pid, process.pid);
       });
     }
     let stdout = '';
@@ -545,7 +546,9 @@ export async function aMachine(at: { others?: readonly OtherHarness[]; shouldDia
   // In the run's short folder: the ship sockets under the machine's home are within the system's limit only for a short path.
   const root = aShortFolder(process.env);
   let remove: () => Promise<void> = () => { rmSync(root, { recursive: true, force: true }); return Promise.resolve(); };
-  whenTestFinishes(() => remove());
+  // A test that removes its machine itself is told what teardown found: the end of the test does not tell it twice.
+  let isRemovedByTest = false;
+  whenTestFinishes(() => (isRemovedByTest ? remove().catch(() => undefined) : remove()));
   const home = join(root, 'h');
   const machine = join(root, 'machine');
   const bin = join(machine, 'bin');
@@ -608,13 +611,26 @@ export async function aMachine(at: { others?: readonly OtherHarness[]; shouldDia
     chmodSync(installed, 0o755);
   }
   const programs = new Set<ChildProcess>();
+  // The machine's record of each process it starts, by PID and start time: what its teardown may stop (#734).
+  const startedRecord = join(machine, 'started-pids');
+  const recordStarted = (pid: number | undefined): void => {
+    const start = pid === undefined ? undefined : startOf(pid);
+    if (pid !== undefined && start !== undefined) appendFileSync(startedRecord, `${String(pid)} ${start}\n`);
+  };
+  // Once teardown began, a command a timed-out test still launches would start after what teardown stops (#734): it starts none.
+  let isTornDown = false;
+  const refusal = (): Error => new Error('The machine\'s teardown began, as its test ended: it starts no command any more.');
+  const launch = (words: readonly string[], at: { input?: string; as?: readonly string[]; env?: Readonly<Record<string, string>>; shouldRegisterCleanup?: boolean } = {}) =>
+    runProgram([...(at.as ?? underTest), ...words], { cwd: home, env: { ...env, ...at.env }, ...(at.input !== undefined && { input: at.input }), ...(at.shouldRegisterCleanup === false && { shouldRegisterCleanup: false }), onStarted: (child) => { recordStarted(child.pid); programs.add(child); child.once('close', () => programs.delete(child)); } });
   const trierarch = (words: readonly string[], at: { input?: string; as?: readonly string[]; env?: Readonly<Record<string, string>>; shouldRegisterCleanup?: boolean } = {}) =>
-    runProgram([...(at.as ?? underTest), ...words], { cwd: home, env: { ...env, ...at.env }, ...(at.input !== undefined && { input: at.input }), ...(at.shouldRegisterCleanup === false && { shouldRegisterCleanup: false }), onStarted: (child) => { programs.add(child); child.once('close', () => programs.delete(child)); } });
+    isTornDown ? Promise.reject(refusal()) : launch(words, at);
   const running = new Set<{ stop(): Promise<number> }>();
   const start = (words: readonly string[]): RunningCommand => {
+    if (isTornDown) throw refusal();
     const [program = '', ...args] = [...underTest, ...words];
     const child = spawn(program, args, { cwd: home, env, stdio: ['ignore', 'pipe', 'pipe'] });
     recordTestProcess(child.pid);
+    recordStarted(child.pid);
     let stdout = '';
     child.stdout.on('data', (chunk: Buffer) => {
       stdout += chunk.toString();
@@ -646,6 +662,16 @@ export async function aMachine(at: { others?: readonly OtherHarness[]; shouldDia
   let removing: Promise<void> | undefined;
   remove = () => {
     removing ??= (async () => {
+      isTornDown = true;
+      let left: string[];
+      // What the machine's records name and what descends from it, as teardown goes: a process its stopped parent leaves is still the machine's.
+      const records = ['started-pids', 'systemd/started', 'proxy-started-pids', 'hold-started-pids'].map((file) => join(machine, file));
+      const seen = new Map<number, StartedProcess>();
+      const look = (): void => {
+        for (const process of liveTreesOf(records.flatMap(readRecord), procfs)) seen.set(process.pid, process);
+      };
+      look();
+      const looking = setInterval(look, 50);
       const proxyFile = join(home, '.aeolus', 'trierarch', 'proxy', 'proxy.pid');
       const proxyPid = (): RecordedProcess | undefined => {
         const pid = existsSync(proxyFile) ? Number(readFileSync(proxyFile, 'utf8')) : 0;
@@ -668,7 +694,7 @@ export async function aMachine(at: { others?: readonly OtherHarness[]; shouldDia
           if (child.pid !== undefined) stopProcess(child.pid, process.pid);
           await ended;
         }));
-        const uninstall = trierarch(['uninstall'], { shouldRegisterCleanup: false });
+        const uninstall = launch(['uninstall'], { shouldRegisterCleanup: false });
         let timer: NodeJS.Timeout | undefined;
         try {
           const didFinish = await Promise.race([
@@ -695,8 +721,8 @@ export async function aMachine(at: { others?: readonly OtherHarness[]; shouldDia
           const recorded = recordProcess(Number(pid));
           return recorded?.start === start ? [recorded] : [];
         }) : [];
-        for (const hold of holds) stopRecordedTree(hold);
-        stopHolds(home);
+        await Promise.all(holds.map(stopRecordedTree));
+        await stopHolds(home);
         const proxyRecords = join(machine, 'proxy-started-pids');
         const proxies = existsSync(proxyRecords) ? readFileSync(proxyRecords, 'utf8').trim().split('\n').flatMap((line) => {
           const [pid = '', start = ''] = line.split(' ');
@@ -704,7 +730,14 @@ export async function aMachine(at: { others?: readonly OtherHarness[]; shouldDia
           return recorded?.start === start ? [recorded] : [];
         }) : [];
         await Promise.all([...proxies, proxy, proxyPid()].map(stopRecorded));
+        // What the machine started and still runs once all the above ended was left by the test (#734): it fails.
+        clearInterval(looking);
+        look();
+        left = await stopRecordedProcesses([...seen.values()], procfs);
         rmSync(root, { recursive: true, force: true });
+      }
+      if (left.length > 0) {
+        throw new Error(`The test left ${String(left.length)} ${left.length === 1 ? 'process' : 'processes'} running under its machine, now stopped:\n${left.map((item) => `- ${item}`).join('\n')}`);
       }
     })();
     return removing;
@@ -758,6 +791,9 @@ export async function aMachine(at: { others?: readonly OtherHarness[]; shouldDia
       readFileSync(join(machine, `${harness}-calls.txt`), { encoding: 'utf8', flag: 'a+' })
         .split('\n')
         .filter((line) => line !== ''),
-    remove,
+    remove: () => {
+      isRemovedByTest = true;
+      return remove();
+    },
   };
 }
