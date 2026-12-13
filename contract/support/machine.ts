@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +8,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { onTestFinished, TestRunner } from 'vitest';
 
 import { aShortFolder } from '../../scripts/support/test-folders.js';
-import { descendantsOf, PROCESS_RECORD_VARIABLE, procfs, recordTestProcess, stopDescendants, stopProcess, stopProcessesUnder, stopTree } from '../../scripts/support/test-process.js';
+import { descendantsOf, liveTreesOf, PROCESS_RECORD_VARIABLE, procfs, readRecord, recordTestProcess, startOf, stopDescendants, stopProcess, stopRecordedProcesses, stopTree, type RecordedProcess as StartedProcess } from '../../scripts/support/test-process.js';
 import { timingVariablesOf, type Timings } from './timings.js';
 import { TRIERARCH_UNDER_TEST } from './trierarch-under-test.js';
 
@@ -611,13 +611,26 @@ export async function aMachine(at: { others?: readonly OtherHarness[]; shouldDia
     chmodSync(installed, 0o755);
   }
   const programs = new Set<ChildProcess>();
+  // The machine's record of each process it starts, by PID and start time: what its teardown may stop (#734).
+  const startedRecord = join(machine, 'started-pids');
+  const recordStarted = (pid: number | undefined): void => {
+    const start = pid === undefined ? undefined : startOf(pid);
+    if (pid !== undefined && start !== undefined) appendFileSync(startedRecord, `${String(pid)} ${start}\n`);
+  };
+  // Once teardown began, a command a timed-out test still launches would start after what teardown stops (#734): it starts none.
+  let isTornDown = false;
+  const refusal = (): Error => new Error('The machine\'s teardown began, as its test ended: it starts no command any more.');
+  const launch = (words: readonly string[], at: { input?: string; as?: readonly string[]; env?: Readonly<Record<string, string>>; shouldRegisterCleanup?: boolean } = {}) =>
+    runProgram([...(at.as ?? underTest), ...words], { cwd: home, env: { ...env, ...at.env }, ...(at.input !== undefined && { input: at.input }), ...(at.shouldRegisterCleanup === false && { shouldRegisterCleanup: false }), onStarted: (child) => { recordStarted(child.pid); programs.add(child); child.once('close', () => programs.delete(child)); } });
   const trierarch = (words: readonly string[], at: { input?: string; as?: readonly string[]; env?: Readonly<Record<string, string>>; shouldRegisterCleanup?: boolean } = {}) =>
-    runProgram([...(at.as ?? underTest), ...words], { cwd: home, env: { ...env, ...at.env }, ...(at.input !== undefined && { input: at.input }), ...(at.shouldRegisterCleanup === false && { shouldRegisterCleanup: false }), onStarted: (child) => { programs.add(child); child.once('close', () => programs.delete(child)); } });
+    isTornDown ? Promise.reject(refusal()) : launch(words, at);
   const running = new Set<{ stop(): Promise<number> }>();
   const start = (words: readonly string[]): RunningCommand => {
+    if (isTornDown) throw refusal();
     const [program = '', ...args] = [...underTest, ...words];
     const child = spawn(program, args, { cwd: home, env, stdio: ['ignore', 'pipe', 'pipe'] });
     recordTestProcess(child.pid);
+    recordStarted(child.pid);
     let stdout = '';
     child.stdout.on('data', (chunk: Buffer) => {
       stdout += chunk.toString();
@@ -649,7 +662,16 @@ export async function aMachine(at: { others?: readonly OtherHarness[]; shouldDia
   let removing: Promise<void> | undefined;
   remove = () => {
     removing ??= (async () => {
+      isTornDown = true;
       let left: string[];
+      // What the machine's records name and what descends from it, as teardown goes: a process its stopped parent leaves is still the machine's.
+      const records = ['started-pids', 'systemd/started', 'proxy-started-pids', 'hold-started-pids'].map((file) => join(machine, file));
+      const seen = new Map<number, StartedProcess>();
+      const look = (): void => {
+        for (const process of liveTreesOf(records.flatMap(readRecord), procfs)) seen.set(process.pid, process);
+      };
+      look();
+      const looking = setInterval(look, 50);
       const proxyFile = join(home, '.aeolus', 'trierarch', 'proxy', 'proxy.pid');
       const proxyPid = (): RecordedProcess | undefined => {
         const pid = existsSync(proxyFile) ? Number(readFileSync(proxyFile, 'utf8')) : 0;
@@ -672,7 +694,7 @@ export async function aMachine(at: { others?: readonly OtherHarness[]; shouldDia
           if (child.pid !== undefined) stopProcess(child.pid, process.pid);
           await ended;
         }));
-        const uninstall = trierarch(['uninstall'], { shouldRegisterCleanup: false });
+        const uninstall = launch(['uninstall'], { shouldRegisterCleanup: false });
         let timer: NodeJS.Timeout | undefined;
         try {
           const didFinish = await Promise.race([
@@ -708,8 +730,10 @@ export async function aMachine(at: { others?: readonly OtherHarness[]; shouldDia
           return recorded?.start === start ? [recorded] : [];
         }) : [];
         await Promise.all([...proxies, proxy, proxyPid()].map(stopRecorded));
-        // What still runs from or in the machine once all the above ended was left by the test (#734): it fails.
-        left = await stopProcessesUnder([root], procfs);
+        // What the machine started and still runs once all the above ended was left by the test (#734): it fails.
+        clearInterval(looking);
+        look();
+        left = await stopRecordedProcesses([...seen.values()], procfs);
         rmSync(root, { recursive: true, force: true });
       }
       if (left.length > 0) {
