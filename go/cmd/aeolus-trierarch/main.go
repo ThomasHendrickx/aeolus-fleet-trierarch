@@ -1009,7 +1009,7 @@ func claudeGuardProof(at paths.Paths, configuration config.Configuration, progra
 // the trierarch opens a ship's, each call checked on the host by the container guard check against the scratch home.
 func proofContainer(configured *config.Runtime, image string) claudecode.ProofContainer {
 	return func(ctx context.Context, scratch paths.Paths, entry reconciler.Entry, port int, env map[string]string, command []string) (int, error) {
-		running := container.Runtime{Binary: configured.Binary, Image: image, Homes: scratch.Homes, Sockets: scratch.Sockets, Memory: configured.Memory, Cpus: configured.Cpus}
+		running := container.Runtime{Holds: sessions.Runtime{Sessions: scratch.Sessions}, Binary: configured.Binary, Image: image, Homes: scratch.Homes, Sockets: scratch.Sockets, Memory: configured.Memory, Cpus: configured.Cpus}
 		sockets := shipSockets(scratch, "", running)
 		defer sockets.CloseAll()
 		if _, err := sockets.Open(entry.ShipID, entry.ShipFolder); err != nil {

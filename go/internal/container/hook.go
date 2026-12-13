@@ -10,10 +10,32 @@ import (
 	"os/exec"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/paths"
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/proxytoken"
 )
+
+// One-off containers have no hold. Keep their credentials in memory for the
+// duration of the command, independently of the session credential on disk.
+type oneOffSocketKey struct {
+	sessionsRoot string
+	shipID       string
+}
+
+var oneOffSocketTokens sync.Map
+
+func (r Runtime) runWithSocketToken(run *exec.Cmd, shipID string) error {
+	key := oneOffSocketKey{r.Holds.Sessions, shipID}
+	token := proxytoken.New()
+	if _, active := oneOffSocketTokens.LoadOrStore(key, token); active {
+		return errors.New("a one-off container already holds the ship's socket token")
+	}
+	defer oneOffSocketTokens.Delete(key)
+	run.Env = append(run.Environ(), SocketTokenVariable+"="+token)
+	return run.Run()
+}
 
 // RunHook runs a hook command as the ship's session in its container runs it, with the image's shell and the call on its stdin, and
 // answers its stderr and exit code; -1 when it, or the removal of its container before and after it, did not end by ctx's deadline
@@ -28,12 +50,12 @@ func (r Runtime) RunHook(ctx context.Context, shipID string, folder string, ship
 	defer func() { _ = r.stopContainerWithin(ctx, shipID) }()
 	sockets := paths.ShipSockets(r.Sockets, shipID, shipFolder)
 	run := exec.CommandContext(ctx, r.Binary, "run", "--rm", "-i", "--read-only", "--name", containerName(shipID), "--userns=keep-id:"+sessionUser,
-		"--network", "none", "--volume", sockets+":"+sockets, "--entrypoint", "/bin/sh", r.Image, "-c", command)
+		"--network", "none", "--env", SocketTokenVariable, "--volume", sockets+":"+sockets, "--entrypoint", "/bin/sh", r.Image, "-c", command)
 	run.Stdin = bytes.NewReader(call)
 	var stderr bytes.Buffer
 	run.Stderr = &stderr
 	run.WaitDelay = time.Second
-	err := run.Run()
+	err := r.runWithSocketToken(run, shipID)
 	var exited *exec.ExitError
 	switch {
 	case ctx.Err() != nil:
@@ -76,10 +98,10 @@ func (r Runtime) RunOnce(ctx context.Context, shipID string, folder string, ship
 	for _, name := range slices.Sorted(maps.Keys(env)) {
 		args = append(args, "--env", name+"="+env[name])
 	}
-	args = append(append(args, "--workdir", folder, r.Image), command...)
+	args = append(append(args, "--env", SocketTokenVariable, "--workdir", folder, r.Image), command...)
 	run := exec.CommandContext(ctx, r.Binary, args...)
 	run.WaitDelay = time.Second
-	err := run.Run()
+	err := r.runWithSocketToken(run, shipID)
 	var exited *exec.ExitError
 	switch {
 	case ctx.Err() != nil:
