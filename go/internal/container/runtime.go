@@ -268,9 +268,11 @@ func writeSocketToken(folder string, token string) error {
 	return os.Chmod(path, 0o600)
 }
 
-// SocketTokenOf is the socket token the ship's session in a container holds while its hold runs; empty otherwise, so a stopped
-// session's token reaches the socket no more.
+// SocketTokenOf returns the ship's socket token while its one-off container or session hold runs.
 func SocketTokenOf(sessionsRoot string, shipID string) string {
+	if token, ok := oneOffSocketTokens.Load(oneOffSocketKey{sessionsRoot, shipID}); ok {
+		return token.(string)
+	}
 	folder := hold.FilesOf(sessionsRoot, shipID).Folder
 	if !proxytoken.IsHoldRunning(folder) {
 		return ""

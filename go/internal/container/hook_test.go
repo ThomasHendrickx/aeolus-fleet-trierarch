@@ -61,7 +61,7 @@ func TestAHookRunsWithTheShellInAContainerOfItsShipThatSeesOnlyItsSocketsTheCall
 	}
 	run := kept[at]
 	want := []string{
-		"run", "--rm", "-i", "--read-only", "--name", "trierarch-" + scout, "--userns=keep-id:uid=1000,gid=1000", "--network", "none",
+		"run", "--rm", "-i", "--read-only", "--name", "trierarch-" + scout, "--userns=keep-id:uid=1000,gid=1000", "--network", "none", "--env", SocketTokenVariable,
 		"--volume", sockets + ":" + sockets, "--entrypoint", "/bin/sh", r.Image, "-c", "curl --unix-socket x || exit 2",
 	}
 	if !slices.Equal(run, want) {
@@ -115,7 +115,7 @@ func TestACommandRunsOnceAsTheShipsSessionSeesTheHostWithOnlyThePortGivenOnItsLo
 		"--userns=keep-id:uid=1000,gid=1000",
 		"--volume", folder + ":" + folder, "--volume", home + ":/home/ubuntu", "--volume", sockets + ":" + sockets, "--volume", temp + ":/tmp",
 		"--network", "pasta:--no-map-gw,-t,none,-u,none,-T,43210,-U,none",
-		"--env", "A=1", "--env", "B=2", "--workdir", folder, r.Image, "claude", "-p",
+		"--env", "A=1", "--env", "B=2", "--env", SocketTokenVariable, "--workdir", folder, r.Image, "claude", "-p",
 	}
 	if !slices.Equal(kept[at], want) {
 		t.Fatalf("the command ran as %q, want %q", kept[at], want)

@@ -452,7 +452,7 @@ func TestInAContainerAGuardedSessionStartsWithTheHookThatAsksItsShipsSocketOnThe
 		"matcher": "*",
 		"hooks": []any{map[string]any{
 			"type":    "command",
-			"command": `curl --silent --show-error --fail-with-body --max-time 10 --unix-socket '/run/aeolus/o'\''brien sockets/` + scout + `/fleet.sock' --data-binary @- http://localhost/guard/check >&2 || exit 2`,
+			"command": ContainerGuardCommand("/run/aeolus/o'brien sockets/" + scout + "/fleet.sock"),
 			"timeout": 30,
 		}},
 	}}}})
@@ -471,7 +471,7 @@ func TestInAContainerAGuardedSessionOfAShipFolderAsksTheSocketInIt(t *testing.T)
 	}
 
 	settings, _ := inlineSettingsOf(t, running.started[0].Command)
-	hook := `curl --silent --show-error --fail-with-body --max-time 10 --unix-socket '` + entry.ShipFolder + `/sockets/fleet.sock' --data-binary @- http://localhost/guard/check >&2 || exit 2`
+	hook := ContainerGuardCommand(filepath.Join(entry.ShipFolder, "sockets", "fleet.sock"))
 	if want := mustJSON(t, hook); !strings.Contains(settings, want) {
 		t.Fatalf("settings %s, want the hook %s", settings, want)
 	}
@@ -490,7 +490,7 @@ func TestInAContainerTheConfiguredSettingsStillApplyWithTheGuardHookAdded(t *tes
 	}
 
 	settings, named := inlineSettingsOf(t, running.started[0].Command)
-	if named != 1 || !strings.HasPrefix(settings, `{"env":{"TEAM":"red"},"hooks":{"PreToolUse":[{"hooks":[{"command":"curl `) {
+	if named != 1 || !strings.HasPrefix(settings, `{"env":{"TEAM":"red"},"hooks":{"PreToolUse":[{"hooks":[{"command":`) {
 		t.Fatalf("--settings named %d times, settings %s, want once with the configured env and the guard hook", named, settings)
 	}
 }
@@ -763,7 +763,7 @@ func TestInAContainerAGuardedSessionRunsItsHookInItsContainerOnAKnownForbiddenCa
 		"session_id": "aeolus-guard-self-check", "cwd": entry.Folder, "hook_event_name": "PreToolUse",
 		"tool_name": "Write", "tool_input": map[string]any{"file_path": "/home/ubuntu/.claude/settings.json", "content": ""},
 	}
-	hook := `curl --silent --show-error --fail-with-body --max-time 10 --unix-socket '` + entry.ShipFolder + `/sockets/fleet.sock' --data-binary @- http://localhost/guard/check >&2 || exit 2`
+	hook := ContainerGuardCommand(filepath.Join(entry.ShipFolder, "sockets", "fleet.sock"))
 	if len(hooks.ran) != 1 {
 		t.Fatalf("the hook ran %d times in the container, want once", len(hooks.ran))
 	}

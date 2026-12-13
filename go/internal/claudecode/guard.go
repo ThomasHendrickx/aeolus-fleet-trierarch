@@ -123,7 +123,10 @@ func (h Harness) writeGuardSettings(shipID string, configured map[string]any) (s
 // container, which mounts its sockets folder at the same path, and the call runs only on its 200. The refusal the socket answers goes
 // to stderr, where Claude Code shows it; every failure (a refusal, no socket, no answer within curl's 10 seconds, no curl) exits 2.
 func ContainerGuardCommand(socket string) string {
-	return "curl --silent --show-error --fail-with-body --max-time 10 --unix-socket " + shellQuoted(socket) + " --data-binary @- http://localhost/guard/check >&2 || exit 2"
+	// Curl reads its header config on stdin and the original hook input on fd 3.
+	return `( exec 3<&0; ( if [ -n "${AEOLUS_SOCKET_TOKEN:-}" ]; then printf 'header = "Aeolus-Socket-Token: %s"\n' "$AEOLUS_SOCKET_TOKEN"; fi ) |` +
+		" curl -K - --silent --show-error --fail-with-body --max-time 10 --unix-socket " + shellQuoted(socket) +
+		" --data-binary @/dev/fd/3 http://localhost/guard/check >&2 ) || exit 2"
 }
 
 // WithContainerGuard is the harness with its sessions in a container started guarded, each call checked on the host through its
