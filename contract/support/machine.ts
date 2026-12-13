@@ -8,7 +8,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { onTestFinished, TestRunner } from 'vitest';
 
 import { aShortFolder } from '../../scripts/support/test-folders.js';
-import { descendantsOf, PROCESS_RECORD_VARIABLE, recordTestProcess, stopDescendants, stopProcess } from '../../scripts/support/test-process.js';
+import { descendantsOf, PROCESS_RECORD_VARIABLE, procfs, recordTestProcess, stopDescendants, stopProcess, stopProcessesUnder, stopTree } from '../../scripts/support/test-process.js';
 import { timingVariablesOf, type Timings } from './timings.js';
 import { TRIERARCH_UNDER_TEST } from './trierarch-under-test.js';
 
@@ -129,31 +129,32 @@ async function stopRecorded(recorded: RecordedProcess | undefined): Promise<void
   for (let attempt = 0; attempt < 100 && isRunning(); attempt++) await wait(50);
 }
 
-/** Stops a recorded process and its descendants only while its PID still names it. */
-function stopRecordedTree(recorded: RecordedProcess): void {
+/** Stops a recorded process and its descendants only while its PID still names it, and waits until they ended. */
+async function stopRecordedTree(recorded: RecordedProcess): Promise<void> {
+  let parent: number;
   try {
     const stat = readFileSync(`/proc/${String(recorded.pid)}/stat`, 'utf8');
     const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-    if (fields[19] === recorded.start) stopProcess(recorded.pid, Number(fields[1]));
-  } catch { /* The process already ended. */ }
+    if (fields[19] !== recorded.start) return;
+    parent = Number(fields[1]);
+  } catch { return; /* The process already ended. */ }
+  await stopTree(recorded.pid, parent);
 }
 
-/** Stops holds whose PID files and command lines identify this machine's sessions. */
-function stopHolds(home: string): void {
+/** Stops holds whose PID files and command lines identify this machine's sessions, and waits until they ended. */
+async function stopHolds(home: string): Promise<void> {
   const sessions = join(home, '.aeolus', 'trierarch', 'sessions');
   if (!existsSync(sessions)) return;
-  for (const entry of readdirSync(sessions)) {
+  const holds = readdirSync(sessions).flatMap((entry) => {
     try {
       const pid = Number(readFileSync(join(sessions, entry, 'hold.pid'), 'utf8'));
       const recorded = recordProcess(pid);
-      if (recorded === undefined) continue;
+      if (recorded === undefined) return [];
       const words = readFileSync(`/proc/${String(pid)}/cmdline`, 'utf8').split('\0');
-      if (!words.includes('hold') || words[words.indexOf('--sessions') + 1] !== sessions) continue;
-      const stat = readFileSync(`/proc/${String(pid)}/stat`, 'utf8');
-      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-      if (fields[19] === recorded.start) stopProcess(pid, Number(fields[1]));
-    } catch { /* The hold already ended or has no PID file. */ }
-  }
+      return words.includes('hold') && words[words.indexOf('--sessions') + 1] === sessions ? [recorded] : [];
+    } catch { return []; /* The hold already ended or has no PID file. */ }
+  });
+  await Promise.all(holds.map(stopRecordedTree));
 }
 
 /** Ends what a test started once it finishes; outside a test, such as a script making a machine, its caller ends it. */
@@ -169,8 +170,8 @@ export function runProgram(command: readonly string[], at: { cwd: string; env: R
     recordTestProcess(child.pid);
     at.onStarted?.(child);
     if (at.shouldRegisterCleanup !== false) {
-      whenTestFinishes(() => {
-        if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) stopProcess(child.pid, process.pid);
+      whenTestFinishes(async () => {
+        if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) await stopTree(child.pid, process.pid);
       });
     }
     let stdout = '';
@@ -545,7 +546,9 @@ export async function aMachine(at: { others?: readonly OtherHarness[]; shouldDia
   // In the run's short folder: the ship sockets under the machine's home are within the system's limit only for a short path.
   const root = aShortFolder(process.env);
   let remove: () => Promise<void> = () => { rmSync(root, { recursive: true, force: true }); return Promise.resolve(); };
-  whenTestFinishes(() => remove());
+  // A test that removes its machine itself is told what teardown found: the end of the test does not tell it twice.
+  let isRemovedByTest = false;
+  whenTestFinishes(() => (isRemovedByTest ? remove().catch(() => undefined) : remove()));
   const home = join(root, 'h');
   const machine = join(root, 'machine');
   const bin = join(machine, 'bin');
@@ -646,6 +649,7 @@ export async function aMachine(at: { others?: readonly OtherHarness[]; shouldDia
   let removing: Promise<void> | undefined;
   remove = () => {
     removing ??= (async () => {
+      let left: string[];
       const proxyFile = join(home, '.aeolus', 'trierarch', 'proxy', 'proxy.pid');
       const proxyPid = (): RecordedProcess | undefined => {
         const pid = existsSync(proxyFile) ? Number(readFileSync(proxyFile, 'utf8')) : 0;
@@ -695,8 +699,8 @@ export async function aMachine(at: { others?: readonly OtherHarness[]; shouldDia
           const recorded = recordProcess(Number(pid));
           return recorded?.start === start ? [recorded] : [];
         }) : [];
-        for (const hold of holds) stopRecordedTree(hold);
-        stopHolds(home);
+        await Promise.all(holds.map(stopRecordedTree));
+        await stopHolds(home);
         const proxyRecords = join(machine, 'proxy-started-pids');
         const proxies = existsSync(proxyRecords) ? readFileSync(proxyRecords, 'utf8').trim().split('\n').flatMap((line) => {
           const [pid = '', start = ''] = line.split(' ');
@@ -704,7 +708,12 @@ export async function aMachine(at: { others?: readonly OtherHarness[]; shouldDia
           return recorded?.start === start ? [recorded] : [];
         }) : [];
         await Promise.all([...proxies, proxy, proxyPid()].map(stopRecorded));
+        // What still runs from or in the machine once all the above ended was left by the test (#734): it fails.
+        left = await stopProcessesUnder([root], procfs);
         rmSync(root, { recursive: true, force: true });
+      }
+      if (left.length > 0) {
+        throw new Error(`The test left ${String(left.length)} ${left.length === 1 ? 'process' : 'processes'} running under its machine, now stopped:\n${left.map((item) => `- ${item}`).join('\n')}`);
       }
     })();
     return removing;
@@ -758,6 +767,9 @@ export async function aMachine(at: { others?: readonly OtherHarness[]; shouldDia
       readFileSync(join(machine, `${harness}-calls.txt`), { encoding: 'utf8', flag: 'a+' })
         .split('\n')
         .filter((line) => line !== ''),
-    remove,
+    remove: () => {
+      isRemovedByTest = true;
+      return remove();
+    },
   };
 }

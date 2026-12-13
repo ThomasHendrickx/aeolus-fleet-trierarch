@@ -178,13 +178,14 @@ describe('the processes a test run leaves behind under its folders (#734)', () =
     expect(existsSync(going)).toBe(true);
   });
 
-  it('leaves alone a run whose PID now names another process', async () => {
+  it('stops what a killed run left when its PID now names another process, and leaves that process alone', async () => {
+    processes.add({ pid: 50, paths: [] });
     const reused = anOwnedRun(join(shortRoot, '.tt1000', 'reused'), { pid: 50, start: '499' });
     processes.add({ pid: 60, paths: [join(reused, 'h')] });
 
     await start();
 
-    expect(processes.running()).toEqual([THIS_RUN.pid, 60]);
+    expect(processes.running()).toEqual([THIS_RUN.pid, 50]);
   });
 
   it('leaves alone a run made in another process namespace, whose process this run cannot see', async () => {

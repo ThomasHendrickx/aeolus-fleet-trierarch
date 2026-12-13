@@ -305,7 +305,9 @@ describe('logs', () => {
       const pid = Number(readFileSync(pidFile, 'utf8'));
       const stat = readFileSync(`/proc/${String(pid)}/stat`, 'utf8');
       recorded = { pid, start: stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] };
-      expect(await Promise.race([removing.then(() => true), wait(20_000).then(() => false)])).toBe(true);
+      expect(await Promise.race([removing.then(() => true, () => true), wait(20_000).then(() => false)])).toBe(true);
+      // The hung service manager outlives what teardown waits for: teardown stops it and names it as left (#734).
+      await expect(removing).rejects.toThrow(`process ${String(pid)} (sleep 120)`);
       await expect.poll(() => hold.signalCode).toBe('SIGKILL');
     } finally {
       if (hold.exitCode === null && hold.signalCode === null) hold.kill('SIGKILL');
@@ -316,7 +318,7 @@ describe('logs', () => {
           if (stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] === recorded.start) process.kill(recorded.pid, 'SIGKILL');
         } catch { /* The service manager already ended. */ }
       }
-      await removing;
+      await removing.catch(() => undefined);
     }
   });
 

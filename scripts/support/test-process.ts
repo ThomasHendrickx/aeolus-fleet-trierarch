@@ -1,4 +1,5 @@
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
+import { setTimeout as wait } from 'node:timers/promises';
 
 /** Stops only the process and descendants started by this test, by their individual PIDs. */
 export function stopProcess(pid: number, parent: number): void {
@@ -73,4 +74,89 @@ export function recordTestProcess(pid: number | undefined): RecordedProcess | un
 export function killRecorded(recorded: RecordedProcess | undefined): void {
   if (recorded === undefined || startOf(recorded.pid) !== recorded.start) return;
   try { process.kill(recorded.pid, 'SIGKILL'); } catch { /* It ended meanwhile. */ }
+}
+
+/** A process as a run finds it: the paths it runs from or in (its program, its folder, its HOME and each word of its command line). */
+export interface ListedProcess extends RecordedProcess {
+  readonly paths: readonly string[];
+  readonly command: string;
+}
+
+/** What a test run reads of this machine's processes and how it stops one: /proc on Linux, nothing elsewhere. */
+export interface ProcessTable {
+  /** Every live process this user may read, but this process itself. */
+  list: () => readonly ListedProcess[];
+  /** The start time of the live process, none when it ended or is a zombie. */
+  startOf: (pid: number) => string | undefined;
+  kill: (pid: number) => void;
+  /** This process's PID namespace: a PID names the same process only within one. */
+  namespace: () => string | undefined;
+}
+
+function linkOf(path: string): string[] {
+  try { return [readlinkSync(path)]; } catch { return []; }
+}
+
+function homeOf(pid: number): string[] {
+  try {
+    const home = readFileSync(`/proc/${String(pid)}/environ`, 'utf8').split('\0').find((entry) => entry.startsWith('HOME='));
+    return home === undefined ? [] : [home.slice('HOME='.length)];
+  } catch { return []; }
+}
+
+function wordsOf(pid: number): string[] {
+  try { return readFileSync(`/proc/${String(pid)}/cmdline`, 'utf8').split('\0').filter(Boolean); } catch { return []; }
+}
+
+/** This machine's processes, as /proc names them. */
+export const procfs: ProcessTable = {
+  list: () => {
+    let names: string[];
+    try { names = readdirSync('/proc'); } catch { return []; }
+    return names.filter((name) => /^\d+$/u.test(name)).map(Number).filter((pid) => pid !== process.pid).flatMap((pid) => {
+      const start = startOf(pid);
+      if (start === undefined) return [];
+      const words = wordsOf(pid);
+      return [{ pid, start, paths: [...linkOf(`/proc/${String(pid)}/exe`), ...linkOf(`/proc/${String(pid)}/cwd`), ...homeOf(pid), ...words], command: words.join(' ') }];
+    });
+  },
+  startOf,
+  kill: (pid) => { try { process.kill(pid, 'SIGKILL'); } catch { /* It ended meanwhile. */ } },
+  namespace: () => linkOf('/proc/self/ns/pid')[0],
+};
+
+/** How long a stopped process may take to end before the run gives up waiting for it. */
+const STOP_WAIT_MS = 10_000;
+const STOP_POLL_MS = 50;
+
+function isUnder(path: string, folder: string): boolean {
+  return path === folder || path.startsWith(`${folder}/`);
+}
+
+/**
+ * Stops every process that runs from or in the folder (its program, its working folder, its HOME or a word of its
+ * command line lies there), each by its PID and start time, waits for each to end, and says each it stopped
+ * (`process <pid> (<command line>)`).
+ */
+export async function stopProcessesUnder(folders: readonly string[], processes: ProcessTable): Promise<string[]> {
+  const found = processes.list().filter(({ paths }) => paths.some((path) => folders.some((folder) => isUnder(path, folder))));
+  for (const { pid, start } of found) {
+    if (processes.startOf(pid) === start) processes.kill(pid);
+  }
+  await untilEnded(found, processes);
+  return found.map(({ pid, command }) => `process ${String(pid)} (${command})`);
+}
+
+/** Waits, at most STOP_WAIT_MS, until none of the recorded processes runs. */
+export async function untilEnded(recorded: readonly RecordedProcess[], processes: Pick<ProcessTable, 'startOf'> = { startOf }): Promise<void> {
+  const isRunning = ({ pid, start }: RecordedProcess): boolean => processes.startOf(pid) === start;
+  for (let waited = 0; waited < STOP_WAIT_MS && recorded.some(isRunning); waited += STOP_POLL_MS) await wait(STOP_POLL_MS);
+}
+
+/** Stops the process and its descendants, as stopProcess does, and waits until each ended. */
+export async function stopTree(pid: number, parent: number): Promise<void> {
+  const start = startOf(pid);
+  const tree = [...(start === undefined ? [] : [{ pid, start }]), ...descendantsOf(pid)];
+  stopProcess(pid, parent);
+  await untilEnded(tree);
 }
