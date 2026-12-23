@@ -101,7 +101,7 @@ func (e *MainMadeError) Error() string { return e.Err.Error() }
 func (e *MainMadeError) Unwrap() error { return e.Err }
 
 // makeRepository makes a repository's workspace at the folder when it is not there, as the places make one: a worktree, or a clone.
-type makeRepository func(repository reconciler.RepositoryAt, folder string) error
+type makeRepository func(repository reconciler.RepositoryAt, folder string, isMain bool) error
 
 // prepareShipFolder makes the ship folder in the ship's folder, or brings the one it has to the workspace: `main/` replaced when it was
 // made of another repository, each sub-repository no longer named into the trash beside the ships' folders, then the main repository
@@ -135,11 +135,11 @@ func prepareShipFolder(shipFolder string, workspace reconciler.Workspace, madeMa
 			}
 		}
 	}
-	if err := makeOne(workspace.Main, filepath.Join(folder, MainFolder)); err != nil {
+	if err := makeOne(workspace.Main, filepath.Join(folder, MainFolder), true); err != nil {
 		return "", err
 	}
 	for _, sub := range workspace.SubRepositories {
-		if err := makeOne(sub, filepath.Join(folder, SubRepositoriesFolder, sub.Repository)); err != nil {
+		if err := makeOne(sub, filepath.Join(folder, SubRepositoriesFolder, sub.Repository), false); err != nil {
 			return "", &MainMadeError{Repository: workspace.Main.Repository, Err: err}
 		}
 	}
