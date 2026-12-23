@@ -251,6 +251,11 @@ type aKeyedHarness struct {
 
 func (h *aKeyedHarness) LoginKey() string { return h.login }
 
+func (h *aKeyedHarness) SubscriptionWithLogin() (string, []Window, error) {
+	windows, err := h.Subscription()
+	return h.login, windows, err
+}
+
 func TestASubscriptionIsReadAgainAtOnceAfterALoginSwitch(t *testing.T) {
 	codex := &aKeyedHarness{aHarness: aHarness{windows: []Window{{WindowMinutes: 10_080, UsedPercent: 90, ResetsAt: at("2026-11-08T00:00:00Z")}}}, login: "first"}
 	reader, clock, _ := aReader(map[string]Harness{"codex": codex})

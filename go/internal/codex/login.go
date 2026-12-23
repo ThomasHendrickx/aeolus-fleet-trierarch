@@ -62,6 +62,11 @@ func (u *Usage) LoginKey() string {
 	if !ok {
 		return ""
 	}
+	return now.key()
+}
+
+// key is the login's hash.
+func (now login) key() string {
 	sum := sha256.Sum256([]byte(now.accountID + "\n" + now.userID))
 	return hex.EncodeToString(sum[:])
 }

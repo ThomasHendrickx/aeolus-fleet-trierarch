@@ -241,10 +241,22 @@ func rateLimitsOf(line string) ([]rateWindow, bool) {
 
 // Subscription is how much of Codex's subscription is used now, per window, as the last token count of the newest session log the current login created says it; none without a ChatGPT login, or before it wrote any that says it (#763).
 func (u *Usage) Subscription() ([]usage.Window, error) {
+	_, windows, err := u.SubscriptionWithLogin()
+	return windows, err
+}
+
+// SubscriptionWithLogin is Subscription with the key of the login it was read on: auth.json is read once for both.
+func (u *Usage) SubscriptionWithLogin() (string, []usage.Window, error) {
 	now, ok := u.loginNow()
 	if !ok {
-		return nil, nil
+		return "", nil, nil
 	}
+	windows, err := u.subscriptionOf(now)
+	return now.key(), windows, err
+}
+
+// subscriptionOf are the windows the login's own session logs say.
+func (u *Usage) subscriptionOf(now login) ([]usage.Window, error) {
 	logs := u.sessionLogs()
 	searched := 0
 	for at := len(logs) - 1; at >= 0 && searched < newestLogsSearched; at-- {

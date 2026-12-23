@@ -46,9 +46,10 @@ type Harness interface {
 	Subscription() ([]Window, error)
 }
 
-// loginKeyed is a harness that tells its login now from another, so a reading is never kept across a login switch.
+// loginKeyed is a harness that tells its login now from another, so a reading is never kept across a login switch. A reading comes with the key of the login it was read on, taken once for both, so a switch during the read never keeps the two apart.
 type loginKeyed interface {
 	LoginKey() string
+	SubscriptionWithLogin() (key string, windows []Window, err error)
 }
 
 // Store is the saved state.
@@ -256,7 +257,8 @@ func (r *Reader) readSubscription(harness string, now time.Time) {
 	tokens := r.tokensByHarness[harness]
 	last, isRead := r.subscriptions[harness]
 	login := ""
-	if keyed, ok := r.Harnesses[harness].(loginKeyed); ok {
+	keyed, isKeyed := r.Harnesses[harness].(loginKeyed)
+	if isKeyed {
 		login = keyed.LoginKey()
 	}
 	if login != last.login {
@@ -267,11 +269,21 @@ func (r *Reader) readSubscription(harness string, now time.Time) {
 	}
 	var windows []Window
 	if reader, ok := r.Harnesses[harness]; ok {
-		read, err := reader.Subscription()
+		var read []Window
+		var err error
+		if isKeyed {
+			login, read, err = keyed.SubscriptionWithLogin()
+		} else {
+			read, err = reader.Subscription()
+		}
 		if err != nil {
 			r.Log(fmt.Sprintf("Could not read the %s subscription: %v", harness, err))
 		}
 		windows = read
+	}
+	// The login switched between the key and the read: what was read before is another login's.
+	if login != last.login {
+		last = subscriptionRead{}
 	}
 	if r.subscriptions == nil {
 		r.subscriptions = map[string]subscriptionRead{}
