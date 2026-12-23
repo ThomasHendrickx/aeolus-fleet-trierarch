@@ -379,3 +379,28 @@ func TestAReadingSampledDuringALoginSwitchIsNeverKeptUnderTheOtherLogin(t *testi
 		t.Fatalf("Subscriptions = %+v, want the first login's own 41 percent", got.Subscriptions)
 	}
 }
+
+func TestCodexsSubscriptionSaysSoWhenASessionLogsCreatorCannotBeRead(t *testing.T) {
+	sessions := aSessionsFolder(t, aLogin("account-1", "user-1"))
+	writeLog(t, sessions, rollout, capturedTokens(t))
+	// A link to a folder opens as a file does, and fails when read.
+	if err := os.Symlink(t.TempDir(), filepath.Join(sessions, day, "rollout-2026-10-15T20-00-00-unreadable.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := aUsage(sessions, "2026-10-15T00:00:00Z").Subscription()
+
+	if !errors.Is(err, syscall.EISDIR) {
+		t.Fatalf("Subscription = %+v, %v, want the read's error", got, err)
+	}
+}
+
+func TestCodexsSubscriptionPassesOverASessionLogWhoseFirstLineIsCutShort(t *testing.T) {
+	sessions := aSessionsFolder(t, aLogin("account-1", "user-1"))
+	writeLog(t, sessions, rollout, capturedTokens(t))
+	writeLog(t, sessions, "rollout-2026-10-15T20-00-00-starting.jsonl", `{"type":"session_meta","payload":{"creator_acc`)
+
+	if got := usedPercents(t, aUsage(sessions, "2026-10-15T00:00:00Z")); !reflect.DeepEqual(got, []float64{2, 0}) {
+		t.Fatalf("used = %v, want the written log's [2 0]", got)
+	}
+}
