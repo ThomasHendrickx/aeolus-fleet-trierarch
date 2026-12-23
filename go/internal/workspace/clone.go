@@ -33,40 +33,29 @@ func resolve(repository string, ref string) (string, error) {
 	return strings.TrimSpace(out), err
 }
 
-// checkOutCloneAgain is checkOutAgain for a clone, which first takes from the repository what it fetched since the clone was made.
-func checkOutCloneAgain(at Worktree) error {
-	if at.Ref == "" {
-		return nil
-	}
-	folder := at.folder()
-	commit, err := fetchedCommit(at.Path, at.Ref)
-	if err == nil {
+// takeInto brings the commit, and what the repository fetched since the clone was made, into the clone.
+func takeInto(at Worktree) func(commit string) error {
+	return func(commit string) error {
 		refs := []string{"fetch", "--quiet", "--no-tags", at.Path, commit}
 		if exec.Command("git", "-C", at.Path, "remote", "get-url", remote).Run() == nil {
 			refs = append(refs, "+refs/remotes/"+remote+"/*:refs/remotes/"+remote+"/*")
 		}
-		_, err = gitInClone(folder, refs...)
+		_, err := gitInClone(at.folder(), refs...)
+		return err
 	}
-	if err == nil {
-		_, err = gitInClone(folder, "checkout", "--quiet", "--detach", commit)
-	}
-	if err != nil {
-		return fmt.Errorf("check out %s at %s: %w", at.Repository, at.Ref, err)
-	}
-	return nil
 }
 
-// PrepareClone makes the ship's clone, or checks out the ref in the one already there, and answers its folder.
+// PrepareClone makes the ship's clone, or moves the one already there to the ref, and answers its folder.
 func PrepareClone(at Worktree) (prepared string, err error) {
 	folder := at.folder()
 	if _, err := os.Stat(folder); err == nil {
-		return folder, checkOutCloneAgain(at)
+		return folder, moveToRef(at, gitInClone, takeInto(at))
 	}
 	if err := makeParentOf(at); err != nil {
 		return "", err
 	}
 	// A repository with no remote, or one that cannot be reached now, is cloned from as it is.
-	_ = exec.Command("git", "-C", at.Path, "fetch", "--quiet", remote).Run()
+	_ = fetch(at.Path)
 	commit, err := resolve(at.Path, at.Ref)
 	if err != nil {
 		return "", err
