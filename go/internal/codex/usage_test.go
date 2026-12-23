@@ -2,11 +2,13 @@ package codex
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -313,5 +315,67 @@ func TestCodexsSubscriptionIsNoneBeforeCodexWroteAnySessionLog(t *testing.T) {
 	got, err := aUsage(aSessionsFolder(t, aLogin("account-1", "user-1")), "2026-10-15T00:00:00Z").Subscription()
 	if err != nil || got != nil {
 		t.Fatalf("Subscription = %+v, %v, want none", got, err)
+	}
+}
+
+// logInAsReadOnce makes auth.json a pipe that says first to its first reader, and is already next for every reader after: a login switch while the subscription is read.
+func logInAsReadOnce(t *testing.T, sessions string, first string, next string) {
+	t.Helper()
+	auth := filepath.Join(filepath.Dir(sessions), "auth.json")
+	if err := os.Remove(auth); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(auth, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	switched := auth + ".next"
+	if err := os.WriteFile(switched, []byte(next), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	written := make(chan error, 1)
+	go func() {
+		pipe, err := os.OpenFile(auth, os.O_WRONLY, 0)
+		if err != nil {
+			written <- err
+			return
+		}
+		_, err = pipe.WriteString(first)
+		written <- errors.Join(err, os.Rename(switched, auth), pipe.Close())
+	}()
+	t.Cleanup(func() {
+		if err := <-written; err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+type noShips struct{}
+
+func (noShips) Load() (reconciler.State, error) { return reconciler.State{}, nil }
+
+func TestAReadingSampledDuringALoginSwitchIsNeverKeptUnderTheOtherLogin(t *testing.T) {
+	sessions := aSessionsFolder(t, "")
+	writeLog(t, sessions, "rollout-2026-10-15T08-00-00-first.jsonl", createdBy(t, "account-1", "user-1", "41.0"))
+	writeLog(t, sessions, "rollout-2026-10-15T09-00-00-second.jsonl", createdBy(t, "account-2", "user-1", "99.0"))
+	logInAsReadOnce(t, sessions, aLogin("account-1", "user-1"), aLogin("account-2", "user-1"))
+	reader := &usage.Reader{
+		Harnesses:  map[string]usage.Harness{"codex": aUsage(sessions, "2026-10-15T00:00:00Z")},
+		Configured: []string{"codex"},
+		Store:      noShips{},
+		Now:        func() time.Time { return utc("2026-10-15T18:00:00Z") },
+		Log:        func(line string) { t.Log(line) },
+	}
+	if _, err := reader.Read(); err != nil {
+		t.Fatal(err)
+	}
+	logIn(t, sessions, aLogin("account-1", "user-1"))
+
+	got, err := reader.Read()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Subscriptions) != 1 || got.Subscriptions[0].Windows[0].UsedPercent != 41 {
+		t.Fatalf("Subscriptions = %+v, want the first login's own 41 percent", got.Subscriptions)
 	}
 }
