@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -259,5 +260,146 @@ func TestInContainersAClaudeCodeShipCrewedFreshHasItsTokensReadFromTheHomeInItsS
 
 	if want := []usage.HourTokens{opus, sonnet}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("tokens = %+v, want %+v", got, want)
+	}
+}
+
+// aProbeOnTheToken is a usage in containers, its model token file holding the text given, and every command it ran.
+func aProbeOnTheToken(t *testing.T, token string) (*Usage, *[]detection.Command) {
+	t.Helper()
+	reader := aUsage(t.TempDir(), "2026-10-09T00:00:00Z", notLoggedIn)
+	reader.ModelToken = filepath.Join(t.TempDir(), "model-token")
+	writeFile(t, reader.ModelToken, []byte(token))
+	asked := &[]detection.Command{}
+	reader.Run = func(_ context.Context, command detection.Command) detection.Ran {
+		*asked = append(*asked, command)
+		return notLoggedIn
+	}
+	return reader, asked
+}
+
+func TestInContainersClaudeCodesSubscriptionTurnRunsOnTheSessionsTokenAndNoOtherLogin(t *testing.T) {
+	others := []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_OAUTH_TOKEN"}
+	for _, name := range others {
+		t.Setenv(name, "the-trierarchs-own")
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", "/home/operator/.claude")
+	reader, asked := aProbeOnTheToken(t, "the-sessions-token\n")
+
+	if _, err := reader.Subscription(); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(*asked) != 1 {
+		t.Fatalf("ran %d commands, want one turn", len(*asked))
+	}
+	command := (*asked)[0]
+	got := map[string]string{}
+	for _, entry := range command.Environment {
+		name, value, _ := strings.Cut(entry, "=")
+		if slices.Contains(others, name) || name == "CLAUDE_CONFIG_DIR" {
+			got[name] = value
+		}
+	}
+	// A config folder of its own holds no /login and no settings of the operator's.
+	want := map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "the-sessions-token", "CLAUDE_CONFIG_DIR": filepath.Join(command.Dir, "config")}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the turn's login variables = %v, want %v", got, want)
+	}
+}
+
+func TestInContainersClaudeCodesSubscriptionRunsNoTurnWithoutAModelToken(t *testing.T) {
+	for name, missing := range map[string]bool{"missing": true, "empty": false} {
+		t.Run(name, func(t *testing.T) {
+			reader, asked := aProbeOnTheToken(t, " \n")
+			if missing {
+				reader.ModelToken += "-missing"
+			}
+
+			got, err := reader.Subscription()
+
+			if err == nil || got != nil || len(*asked) != 0 {
+				t.Fatalf("Subscription = %+v, %v after %d commands, want an error and no turn", got, err, len(*asked))
+			}
+		})
+	}
+}
+
+type noShips struct{}
+
+func (noShips) Load() (reconciler.State, error) { return reconciler.State{}, nil }
+
+// aTurnSaying is a turn that says its five hour window is used this much.
+func aTurnSaying(used string) detection.Ran {
+	return detection.Ran{Stdout: `{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":` + used + `,"resetsAt":1797000000}}}}`}
+}
+
+func aReaderOf(t *testing.T, claudeCode *Usage) *usage.Reader {
+	t.Helper()
+	return &usage.Reader{
+		Harnesses:  map[string]usage.Harness{"claude-code": claudeCode},
+		Configured: []string{"claude-code"},
+		Store:      noShips{},
+		Now:        func() time.Time { return utc("2026-12-01T10:00:00Z") },
+		Log:        func(line string) { t.Log(line) },
+	}
+}
+
+func TestInContainersTheWindowsOfAReplacedOrRemovedModelTokenAreNotKept(t *testing.T) {
+	cases := []struct {
+		name   string
+		change func(t *testing.T, token string)
+	}{
+		{"replaced", func(t *testing.T, token string) { writeFile(t, token, []byte("another-token")) }},
+		{"emptied", func(t *testing.T, token string) { writeFile(t, token, nil) }},
+		{"removed", func(t *testing.T, token string) {
+			if err := os.Remove(token); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, each := range cases {
+		t.Run(each.name, func(t *testing.T) {
+			claudeCode, _ := aProbeOnTheToken(t, "the-sessions-token")
+			turn := aTurnSaying("0.9")
+			claudeCode.Run = func(context.Context, detection.Command) detection.Ran { return turn }
+			reader := aReaderOf(t, claudeCode)
+			if _, err := reader.Read(); err != nil {
+				t.Fatal(err)
+			}
+			// The next turn says nothing of its windows, and no ship did work since.
+			turn = detection.Ran{}
+			each.change(t, claudeCode.ModelToken)
+
+			got, err := reader.Read()
+
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Subscriptions) != 0 {
+				t.Fatalf("Subscriptions = %+v, want none", got.Subscriptions)
+			}
+		})
+	}
+}
+
+func TestInContainersAModelTokenReplacedDuringTheTurnIsReadAgainOnTheNextPass(t *testing.T) {
+	claudeCode, _ := aProbeOnTheToken(t, "the-sessions-token")
+	claudeCode.Run = func(context.Context, detection.Command) detection.Ran {
+		writeFile(t, claudeCode.ModelToken, []byte("another-token"))
+		return aTurnSaying("0.9")
+	}
+	reader := aReaderOf(t, claudeCode)
+	if _, err := reader.Read(); err != nil {
+		t.Fatal(err)
+	}
+	claudeCode.Run = func(context.Context, detection.Command) detection.Ran { return aTurnSaying("0.1") }
+
+	got, err := reader.Read()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Subscriptions) != 1 || got.Subscriptions[0].Windows[0].UsedPercent != 10 {
+		t.Fatalf("Subscriptions = %+v, want the new token's 10 percent", got.Subscriptions)
 	}
 }

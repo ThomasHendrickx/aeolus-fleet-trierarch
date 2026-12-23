@@ -1,10 +1,15 @@
 package codex
 
 import (
+	"encoding/base64"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -28,7 +33,8 @@ func capturedTokens(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(text)
+	// The capture was kept without its creator: these stand for the ids Codex writes there.
+	return strings.Replace(string(text), `"cwd":"`+usageFolder+`"`, `"cwd":"`+usageFolder+`","creator_account_id":"account-1","creator_user_id":"user-1"`, 1)
 }
 
 func writeLog(t *testing.T, sessions string, name string, text string) {
@@ -179,8 +185,116 @@ func TestACodexSessionLogIsReadOnFromWhereTheLastReadEnded(t *testing.T) {
 	}
 }
 
+// aLogin is a ChatGPT login as Codex keeps it in auth.json: the account id of its tokens, and the user id its ID token claims.
+func aLogin(account string, user string) string {
+	claims := base64.RawURLEncoding.EncodeToString([]byte(`{"https://api.openai.com/auth":{"chatgpt_user_id":"` + user + `"}}`))
+	return `{"auth_mode":"chatgpt","tokens":{"id_token":"header.` + claims + `.signature","account_id":"` + account + `"}}`
+}
+
+// aSessionsFolder is the sessions folder of a Codex home logged in as auth says; not logged in when it is empty.
+func aSessionsFolder(t *testing.T, auth string) string {
+	t.Helper()
+	sessions := filepath.Join(t.TempDir(), "sessions")
+	if auth != "" {
+		logIn(t, sessions, auth)
+	}
+	return sessions
+}
+
+func logIn(t *testing.T, sessions string, auth string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(filepath.Dir(sessions), "auth.json"), []byte(auth), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// createdBy is the captured log as the login of the account and user created it, its windows' first the percent used given.
+func createdBy(t *testing.T, account string, user string, used string) string {
+	t.Helper()
+	text := strings.Replace(capturedTokens(t), `"creator_account_id":"account-1","creator_user_id":"user-1"`, `"creator_account_id":"`+account+`","creator_user_id":"`+user+`"`, 1)
+	return strings.ReplaceAll(text, `"used_percent":2.0`, `"used_percent":`+used)
+}
+
+func usedPercents(t *testing.T, reader *Usage) []float64 {
+	t.Helper()
+	windows, err := reader.Subscription()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var used []float64
+	for _, window := range windows {
+		used = append(used, window.UsedPercent)
+	}
+	return used
+}
+
+func TestCodexsSubscriptionLeavesOutTheLogsAnotherLoginCreated(t *testing.T) {
+	cases := []struct{ name, account, user string }{
+		{"another account", "account-2", "user-1"},
+		{"another user", "account-1", "user-2"},
+	}
+	for _, each := range cases {
+		t.Run(each.name, func(t *testing.T) {
+			sessions := aSessionsFolder(t, aLogin("account-1", "user-1"))
+			writeLog(t, sessions, "rollout-2026-10-14T08-00-00-own.jsonl", createdBy(t, "account-1", "user-1", "41.0"))
+			for at := range newestLogsSearched {
+				writeLog(t, sessions, fmt.Sprintf("rollout-2026-10-15T%02d-00-00-other.jsonl", at), createdBy(t, each.account, each.user, "99.0"))
+			}
+
+			if got := usedPercents(t, aUsage(sessions, "2026-10-15T00:00:00Z")); !reflect.DeepEqual(got, []float64{41, 0}) {
+				t.Fatalf("used = %v, want the own login's [41 0]", got)
+			}
+		})
+	}
+}
+
+func TestCodexsSubscriptionLeavesOutALogThatNamesNoCreator(t *testing.T) {
+	sessions := aSessionsFolder(t, aLogin("account-1", "user-1"))
+	writeLog(t, sessions, rollout, strings.Replace(capturedTokens(t), `,"creator_account_id":"account-1","creator_user_id":"user-1"`, "", 1))
+
+	if got := usedPercents(t, aUsage(sessions, "2026-10-15T00:00:00Z")); got != nil {
+		t.Fatalf("used = %v, want none", got)
+	}
+}
+
+func TestCodexsSubscriptionIsNoneWithoutAChatGPTLogin(t *testing.T) {
+	cases := []struct{ name, auth string }{
+		{"not logged in", ""},
+		{"an API key", `{"auth_mode":"apikey","OPENAI_API_KEY":"aeolus-test-key"}`},
+		{"an unreadable login", "{"},
+	}
+	for _, each := range cases {
+		t.Run(each.name, func(t *testing.T) {
+			sessions := aSessionsFolder(t, each.auth)
+			writeLog(t, sessions, rollout, capturedTokens(t))
+
+			if got := usedPercents(t, aUsage(sessions, "2026-10-15T00:00:00Z")); got != nil {
+				t.Fatalf("used = %v, want none", got)
+			}
+		})
+	}
+}
+
+func TestCodexsLoginKeyChangesWithTheLoginAndNeverSaysItsIDs(t *testing.T) {
+	sessions := aSessionsFolder(t, aLogin("account-1", "user-1"))
+	reader, ok := any(aUsage(sessions, "2026-10-15T00:00:00Z")).(interface{ LoginKey() string })
+	if !ok {
+		t.Fatal("Codex's usage has no login key")
+	}
+	first, again := reader.LoginKey(), reader.LoginKey()
+	logIn(t, sessions, aLogin("account-2", "user-1"))
+	other := reader.LoginKey()
+
+	if first == "" || first != again || first == other {
+		t.Fatalf("keys = %q, %q, then after a login switch %q, want one key per login", first, again, other)
+	}
+	if strings.Contains(first, "account-1") || strings.Contains(first, "user-1") {
+		t.Fatalf("key %q says an id in clear", first)
+	}
+}
+
 func TestCodexsSubscriptionIsHowMuchOfItsWindowsTheNewestLogsLastTokenCountSaysIsUsed(t *testing.T) {
-	sessions := t.TempDir()
+	sessions := aSessionsFolder(t, aLogin("account-1", "user-1"))
 	writeLog(t, sessions, "rollout-2026-10-14T08-00-00-old.jsonl", strings.ReplaceAll(capturedTokens(t), `"used_percent":2.0`, `"used_percent":99.0`))
 	writeLog(t, sessions, rollout, capturedTokens(t))
 
@@ -199,8 +313,130 @@ func TestCodexsSubscriptionIsHowMuchOfItsWindowsTheNewestLogsLastTokenCountSaysI
 }
 
 func TestCodexsSubscriptionIsNoneBeforeCodexWroteAnySessionLog(t *testing.T) {
-	got, err := aUsage(t.TempDir(), "2026-10-15T00:00:00Z").Subscription()
+	got, err := aUsage(aSessionsFolder(t, aLogin("account-1", "user-1")), "2026-10-15T00:00:00Z").Subscription()
 	if err != nil || got != nil {
 		t.Fatalf("Subscription = %+v, %v, want none", got, err)
+	}
+}
+
+// logInAsReadOnce makes auth.json a pipe that says first to its first reader, and is already next for every reader after: a login switch while the subscription is read.
+func logInAsReadOnce(t *testing.T, sessions string, first string, next string) {
+	t.Helper()
+	auth := filepath.Join(filepath.Dir(sessions), "auth.json")
+	if err := os.Remove(auth); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(auth, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	switched := auth + ".next"
+	if err := os.WriteFile(switched, []byte(next), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	written := make(chan error, 1)
+	go func() {
+		pipe, err := os.OpenFile(auth, os.O_WRONLY, 0)
+		if err != nil {
+			written <- err
+			return
+		}
+		_, err = pipe.WriteString(first)
+		written <- errors.Join(err, os.Rename(switched, auth), pipe.Close())
+	}()
+	t.Cleanup(func() {
+		if err := <-written; err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+type noShips struct{}
+
+func (noShips) Load() (reconciler.State, error) { return reconciler.State{}, nil }
+
+func TestAReadingSampledDuringALoginSwitchIsNeverKeptUnderTheOtherLogin(t *testing.T) {
+	sessions := aSessionsFolder(t, "")
+	writeLog(t, sessions, "rollout-2026-10-15T08-00-00-first.jsonl", createdBy(t, "account-1", "user-1", "41.0"))
+	writeLog(t, sessions, "rollout-2026-10-15T09-00-00-second.jsonl", createdBy(t, "account-2", "user-1", "99.0"))
+	logInAsReadOnce(t, sessions, aLogin("account-1", "user-1"), aLogin("account-2", "user-1"))
+	reader := &usage.Reader{
+		Harnesses:  map[string]usage.Harness{"codex": aUsage(sessions, "2026-10-15T00:00:00Z")},
+		Configured: []string{"codex"},
+		Store:      noShips{},
+		Now:        func() time.Time { return utc("2026-10-15T18:00:00Z") },
+		Log:        func(line string) { t.Log(line) },
+	}
+	if _, err := reader.Read(); err != nil {
+		t.Fatal(err)
+	}
+	logIn(t, sessions, aLogin("account-1", "user-1"))
+
+	got, err := reader.Read()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Subscriptions) != 1 || got.Subscriptions[0].Windows[0].UsedPercent != 41 {
+		t.Fatalf("Subscriptions = %+v, want the first login's own 41 percent", got.Subscriptions)
+	}
+}
+
+func TestCodexsSubscriptionSaysSoWhenASessionLogsCreatorCannotBeRead(t *testing.T) {
+	sessions := aSessionsFolder(t, aLogin("account-1", "user-1"))
+	writeLog(t, sessions, rollout, capturedTokens(t))
+	// A link to a folder opens as a file does, and fails when read.
+	if err := os.Symlink(t.TempDir(), filepath.Join(sessions, day, "rollout-2026-10-15T20-00-00-unreadable.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := aUsage(sessions, "2026-10-15T00:00:00Z").Subscription()
+
+	if !errors.Is(err, syscall.EISDIR) {
+		t.Fatalf("Subscription = %+v, %v, want the read's error", got, err)
+	}
+}
+
+func TestCodexsSubscriptionPassesOverASessionLogWhoseFirstLineIsCutShort(t *testing.T) {
+	sessions := aSessionsFolder(t, aLogin("account-1", "user-1"))
+	writeLog(t, sessions, rollout, capturedTokens(t))
+	writeLog(t, sessions, "rollout-2026-10-15T20-00-00-starting.jsonl", `{"type":"session_meta","payload":{"creator_acc`)
+
+	if got := usedPercents(t, aUsage(sessions, "2026-10-15T00:00:00Z")); !reflect.DeepEqual(got, []float64{2, 0}) {
+		t.Fatalf("used = %v, want the written log's [2 0]", got)
+	}
+}
+
+// countedAt is the captured log with every line written at the time given, its windows' first the percent used given.
+func countedAt(t *testing.T, written string, used string) string {
+	t.Helper()
+	text := regexp.MustCompile(`"timestamp":"[^"]*"`).ReplaceAllString(capturedTokens(t), `"timestamp":"`+written+`"`)
+	return strings.ReplaceAll(text, `"used_percent":2.0`, `"used_percent":`+used)
+}
+
+func TestCodexsSubscriptionIsTheNewestTokenCountNotTheNewestSessions(t *testing.T) {
+	sessions := aSessionsFolder(t, aLogin("account-1", "user-1"))
+	writeLog(t, sessions, "rollout-2026-10-14T08-00-00-resumed.jsonl", countedAt(t, "2026-10-15T18:00:00.000Z", "60.0"))
+	writeLog(t, sessions, "rollout-2026-10-15T09-00-00-later.jsonl", countedAt(t, "2026-10-15T10:00:00.000Z", "20.0"))
+
+	if got := usedPercents(t, aUsage(sessions, "2026-10-15T00:00:00Z")); !reflect.DeepEqual(got, []float64{60, 0}) {
+		t.Fatalf("used = %v, want the resumed session's later count [60 0]", got)
+	}
+}
+
+func TestCodexsSubscriptionSearchesASessionResumedAfterManyNewerOnesStarted(t *testing.T) {
+	sessions := aSessionsFolder(t, aLogin("account-1", "user-1"))
+	writeLog(t, sessions, "rollout-2026-10-14T08-00-00-resumed.jsonl", countedAt(t, "2026-10-15T18:00:00.000Z", "60.0"))
+	for at := range newestLogsSearched {
+		name := fmt.Sprintf("rollout-2026-10-15T%02d-00-00-later.jsonl", at)
+		writeLog(t, sessions, name, countedAt(t, "2026-10-15T10:00:00.000Z", "20.0"))
+		// Written before the resumed session was.
+		written := time.Now().Add(-time.Hour)
+		if err := os.Chtimes(filepath.Join(sessions, day, name), written, written); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got := usedPercents(t, aUsage(sessions, "2026-10-15T00:00:00Z")); !reflect.DeepEqual(got, []float64{60, 0}) {
+		t.Fatalf("used = %v, want the resumed session's later count [60 0]", got)
 	}
 }

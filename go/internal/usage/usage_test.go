@@ -242,3 +242,42 @@ func mustJSON(t *testing.T, value any) string {
 	}
 	return string(text)
 }
+
+// aKeyedHarness is a harness that says which login it is on.
+type aKeyedHarness struct {
+	aHarness
+	login string
+}
+
+func (h *aKeyedHarness) LoginKey() string { return h.login }
+
+func (h *aKeyedHarness) SubscriptionWithLogin() (string, []Window, error) {
+	windows, err := h.Subscription()
+	return h.login, windows, err
+}
+
+func TestASubscriptionIsReadAgainAtOnceAfterALoginSwitch(t *testing.T) {
+	codex := &aKeyedHarness{aHarness: aHarness{windows: []Window{{WindowMinutes: 10_080, UsedPercent: 90, ResetsAt: at("2026-11-08T00:00:00Z")}}}, login: "first"}
+	reader, clock, _ := aReader(map[string]Harness{"codex": codex})
+	mustRead(t, reader)
+	codex.login, codex.windows = "second", []Window{{WindowMinutes: 10_080, UsedPercent: 5, ResetsAt: at("2026-11-09T00:00:00Z")}}
+	clock.now = clock.now.Add(time.Minute)
+
+	got := mustRead(t, reader).Subscriptions
+
+	want := []Subscription{{Harness: "codex", ReadAt: "2026-11-05T10:01:00.000Z", Windows: []WindowReport{{WindowMinutes: 10_080, UsedPercent: 5, ResetsAt: "2026-11-09T00:00:00.000Z"}}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Subscriptions = %+v, want %+v", got, want)
+	}
+}
+
+func TestAnotherLoginsReadingIsNotKeptWhenTheNewLoginHasNone(t *testing.T) {
+	codex := &aKeyedHarness{aHarness: aHarness{windows: []Window{{WindowMinutes: 10_080, UsedPercent: 90, ResetsAt: at("2026-11-08T00:00:00Z")}}}, login: "first"}
+	reader, _, _ := aReader(map[string]Harness{"codex": codex})
+	mustRead(t, reader)
+	codex.login, codex.windows = "second", nil
+
+	if got := mustRead(t, reader).Subscriptions; len(got) != 0 {
+		t.Fatalf("Subscriptions = %+v, want none", got)
+	}
+}

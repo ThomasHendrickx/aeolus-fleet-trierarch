@@ -46,6 +46,12 @@ type Harness interface {
 	Subscription() ([]Window, error)
 }
 
+// loginKeyed is a harness that tells its login now from another, so a reading is never kept across a login switch. A reading comes with the key of the login it was read on, taken once for both, so a switch during the read never keeps the two apart.
+type loginKeyed interface {
+	LoginKey() string
+	SubscriptionWithLogin() (key string, windows []Window, err error)
+}
+
 // Store is the saved state.
 type Store interface {
 	Load() (reconciler.State, error)
@@ -86,14 +92,15 @@ type ModelUsage struct {
 	EstimatedCostUSD *float64 `json:"estimatedCostUsd"`
 }
 
-// subscriptionRead is a harness's subscription as last read: its windows, none when it could not say, when, and its ships' tokens then.
+// subscriptionRead is a harness's subscription as last read: its windows, none when it could not say, when, and its ships' tokens and its login then.
 type subscriptionRead struct {
 	windows []Window
 	at      time.Time
 	tokens  float64
+	login   string
 }
 
-// Reader reads the harnesses' usage. Every 5 minutes it reads the tokens each ship it crews used per model and login (api keys K8), since its folder was made, and estimates their cost from the prices. A harness's subscription is read at start, then again only once 30 minutes passed and the harness's ships did work since: Claude Code's read is a turn of its own. A read that fails keeps what was read before.
+// Reader reads the harnesses' usage. Every 5 minutes it reads the tokens each ship it crews used per model and login (api keys K8), since its folder was made, and estimates their cost from the prices. A harness's subscription is read at start, then again only once 30 minutes passed and the harness's ships did work since: Claude Code's read is a turn of its own. A read that fails keeps what was read before. A login switch, or in containers another model token, drops what was read and reads again at once (#763).
 type Reader struct {
 	// Harnesses are the readers by harness; a harness with none says nothing.
 	Harnesses map[string]Harness
@@ -249,16 +256,34 @@ func perModelOf(hours []HourTokens) []ModelUsage {
 func (r *Reader) readSubscription(harness string, now time.Time) {
 	tokens := r.tokensByHarness[harness]
 	last, isRead := r.subscriptions[harness]
+	login := ""
+	keyed, isKeyed := r.Harnesses[harness].(loginKeyed)
+	if isKeyed {
+		login = keyed.LoginKey()
+	}
+	if login != last.login {
+		last, isRead = subscriptionRead{}, false
+	}
 	if isRead && (now.Sub(last.at) < SubscriptionReadEvery || tokens == last.tokens) {
 		return
 	}
 	var windows []Window
 	if reader, ok := r.Harnesses[harness]; ok {
-		read, err := reader.Subscription()
+		var read []Window
+		var err error
+		if isKeyed {
+			login, read, err = keyed.SubscriptionWithLogin()
+		} else {
+			read, err = reader.Subscription()
+		}
 		if err != nil {
 			r.Log(fmt.Sprintf("Could not read the %s subscription: %v", harness, err))
 		}
 		windows = read
+	}
+	// The login switched between the key and the read: what was read before is another login's.
+	if login != last.login {
+		last = subscriptionRead{}
 	}
 	if r.subscriptions == nil {
 		r.subscriptions = map[string]subscriptionRead{}
@@ -268,7 +293,7 @@ func (r *Reader) readSubscription(harness string, now time.Time) {
 		r.subscriptions[harness] = last
 		return
 	}
-	r.subscriptions[harness] = subscriptionRead{windows: windows, at: now, tokens: tokens}
+	r.subscriptions[harness] = subscriptionRead{windows: windows, at: now, tokens: tokens, login: login}
 }
 
 // isoOf is the time as JavaScript's toISOString says it, as today's trierarch reports it: UTC, to the millisecond.

@@ -3,13 +3,18 @@ package claudecode
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/container"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/detection"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/paths"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/usage"
@@ -37,6 +42,8 @@ type Usage struct {
 	NeutralFolder func() (string, error)
 	// Program is Claude Code's command; empty is claude.
 	Program string
+	// ModelToken is the file of the token sessions in containers run on (decision 0039): the turn runs on it; empty on the host, where the turn has the trierarch's own login.
+	ModelToken string
 
 	appended    usage.AppendedLines
 	transcripts map[string]*transcriptTotals
@@ -176,8 +183,57 @@ func (u *Usage) readTranscript(path string, since time.Time, logins *usage.Login
 	return totals, nil
 }
 
-// Subscription is how much of Claude Code's subscription is used now, per window, as a short print-mode turn streams it; none when the turn says nothing of its windows.
+// Subscription is how much of Claude Code's subscription is used now, per window, as a short print-mode turn on the sessions' login streams it; none when the turn says nothing of its windows.
 func (u *Usage) Subscription() ([]usage.Window, error) {
+	_, windows, err := u.SubscriptionWithLogin()
+	return windows, err
+}
+
+// LoginKey tells one model token from another without saying it: its hash, empty on the host or without a token.
+func (u *Usage) LoginKey() string {
+	token, err := u.modelToken()
+	if err != nil {
+		return ""
+	}
+	return keyOf(token)
+}
+
+// SubscriptionWithLogin is Subscription with the key of the model token the turn ran on: the token is read once for both.
+func (u *Usage) SubscriptionWithLogin() (string, []usage.Window, error) {
+	token, err := u.modelToken()
+	if err != nil {
+		return "", nil, err
+	}
+	windows, err := u.subscriptionOn(token)
+	return keyOf(token), windows, err
+}
+
+func keyOf(token string) string {
+	if token == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+// modelToken is the token sessions in containers run on; empty on the host.
+func (u *Usage) modelToken() (string, error) {
+	if u.ModelToken == "" {
+		return "", nil
+	}
+	read, err := os.ReadFile(u.ModelToken)
+	if err != nil {
+		return "", fmt.Errorf("read the model token: %w", err)
+	}
+	token := strings.TrimSpace(string(read))
+	if token == "" {
+		return "", fmt.Errorf("the model token file %s is empty", u.ModelToken)
+	}
+	return token, nil
+}
+
+// subscriptionOn are the windows a turn on the token says.
+func (u *Usage) subscriptionOn(token string) ([]usage.Window, error) {
 	folder, err := u.NeutralFolder()
 	if err != nil {
 		return nil, err
@@ -188,12 +244,28 @@ func (u *Usage) Subscription() ([]usage.Window, error) {
 		program = "claude"
 	}
 	ran := u.Run(context.Background(), detection.Command{
-		Program: program,
-		Args:    []string{"-p", "--model", usageProbeModel, "--max-turns", "1", "--output-format", "stream-json", "--verbose", probePrompt},
-		Dir:     folder,
-		Timeout: ProbeTimeout,
+		Environment: probeEnvironment(folder, token),
+		Program:     program,
+		Args:        []string{"-p", "--model", usageProbeModel, "--max-turns", "1", "--output-format", "stream-json", "--verbose", probePrompt},
+		Dir:         folder,
+		Timeout:     ProbeTimeout,
 	})
 	return windowsIn(ran.Stdout), nil
+}
+
+// otherLoginVariables are the variables, besides those of a key, that would take the turn from the sessions' login.
+var otherLoginVariables = []string{container.ModelTokenVariable, "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR"}
+
+// probeEnvironment is the turn's environment: none on the host, which inherits the trierarch's. In containers the trierarch's without any login, the sessions' model token, and a config folder of the turn's own, so no /login or setting of the operator's is read (#761).
+func probeEnvironment(folder string, token string) []string {
+	if token == "" {
+		return nil
+	}
+	environment := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return slices.Contains(keyVariables, name) || slices.Contains(otherLoginVariables, name)
+	})
+	return append(environment, container.ModelTokenVariable+"="+token, "CLAUDE_CONFIG_DIR="+filepath.Join(folder, "config"))
 }
 
 // rateWindow is one of a rate limit event's windows.
