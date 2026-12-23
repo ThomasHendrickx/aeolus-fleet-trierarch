@@ -14,7 +14,7 @@ import (
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/usage"
 )
 
-// newestLogsSearched is how many of the login's newest session logs are searched for the subscription's windows.
+// newestLogsSearched is how many of the login's last written session logs are searched for the subscription's windows.
 const newestLogsSearched = 10
 
 // rolloutName is a session log's name, the start of its session in it.
@@ -210,11 +210,11 @@ type rateWindow struct {
 	ResetsAt      *float64 `json:"resets_at"`
 }
 
-// rateLimitsOf are the windows a token count line says; false for a line that says none.
-func rateLimitsOf(line string) ([]rateWindow, bool) {
+// rateLimitsOf are the windows a token count line says, and when it was written, the zero time when it does not say; false for a line that says no windows.
+func rateLimitsOf(line string) ([]rateWindow, time.Time, bool) {
 	var parsed logLine
 	if json.Unmarshal([]byte(line), &parsed) != nil || parsed.Type != "event_msg" {
-		return nil, false
+		return nil, time.Time{}, false
 	}
 	var count struct {
 		Type       string `json:"type"`
@@ -224,7 +224,7 @@ func rateLimitsOf(line string) ([]rateWindow, bool) {
 		} `json:"rate_limits"`
 	}
 	if json.Unmarshal(parsed.Payload, &count) != nil || count.Type != "token_count" || count.RateLimits == nil {
-		return nil, false
+		return nil, time.Time{}, false
 	}
 	windows := []rateWindow{}
 	for _, window := range []*rateWindow{count.RateLimits.Primary, count.RateLimits.Secondary} {
@@ -232,14 +232,18 @@ func rateLimitsOf(line string) ([]rateWindow, bool) {
 			continue
 		}
 		if window.UsedPercent == nil || window.WindowMinutes == nil || window.ResetsAt == nil {
-			return nil, false
+			return nil, time.Time{}, false
 		}
 		windows = append(windows, *window)
 	}
-	return windows, true
+	var written time.Time
+	if parsed.Timestamp != nil {
+		written, _ = isoTime(*parsed.Timestamp)
+	}
+	return windows, written, true
 }
 
-// Subscription is how much of Codex's subscription is used now, per window, as the last token count of the newest session log the current login created says it; none without a ChatGPT login, or before it wrote any that says it (#763).
+// Subscription is how much of Codex's subscription is used now, per window, as the newest token count in the session logs the current login created says it; none without a ChatGPT login, or before it wrote any that says it (#763).
 func (u *Usage) Subscription() ([]usage.Window, error) {
 	_, windows, err := u.SubscriptionWithLogin()
 	return windows, err
@@ -255,12 +259,21 @@ func (u *Usage) SubscriptionWithLogin() (string, []usage.Window, error) {
 	return now.key(), windows, err
 }
 
-// subscriptionOf are the windows the login's own session logs say.
+// subscriptionOf are the windows the login's own session logs say: of the last written ones, the token count written last, as a resumed session writes on in the log of its start.
 func (u *Usage) subscriptionOf(now login) ([]usage.Window, error) {
-	logs := u.sessionLogs()
+	logs, err := u.lastWritten()
+	if err != nil {
+		return nil, err
+	}
+	var newest []rateWindow
+	var newestAt time.Time
+	isFound := false
 	searched := 0
-	for at := len(logs) - 1; at >= 0 && searched < newestLogsSearched; at-- {
-		isOwn, err := isCreatedBy(logs[at], now)
+	for _, path := range logs {
+		if searched == newestLogsSearched {
+			break
+		}
+		isOwn, err := isCreatedBy(path, now)
 		if err != nil {
 			return nil, err
 		}
@@ -268,25 +281,50 @@ func (u *Usage) subscriptionOf(now login) ([]usage.Window, error) {
 			continue
 		}
 		searched++
-		text, err := os.ReadFile(logs[at])
+		windows, at, ok, err := lastRateLimitsIn(path)
 		if err != nil {
 			return nil, err
 		}
-		var last []rateWindow
-		isFound := false
-		for _, line := range strings.Split(string(text), "\n") {
-			if windows, ok := rateLimitsOf(line); ok {
-				last, isFound = windows, true
-			}
+		if ok && (!isFound || at.After(newestAt)) {
+			newest, newestAt, isFound = windows, at, true
 		}
-		if !isFound {
-			continue
-		}
-		windows := []usage.Window{}
-		for _, window := range last {
-			windows = append(windows, usage.Window{WindowMinutes: *window.WindowMinutes, UsedPercent: math.Min(100, math.Max(0, *window.UsedPercent)), ResetsAt: time.UnixMilli(int64(*window.ResetsAt * 1000)).UTC()})
-		}
-		return windows, nil
 	}
-	return nil, nil
+	if !isFound {
+		return nil, nil
+	}
+	windows := []usage.Window{}
+	for _, window := range newest {
+		windows = append(windows, usage.Window{WindowMinutes: *window.WindowMinutes, UsedPercent: math.Min(100, math.Max(0, *window.UsedPercent)), ResetsAt: time.UnixMilli(int64(*window.ResetsAt * 1000)).UTC()})
+	}
+	return windows, nil
+}
+
+// lastWritten are every session log, the last written first.
+func (u *Usage) lastWritten() ([]string, error) {
+	logs := u.sessionLogs()
+	slices.Reverse(logs)
+	written := make(map[string]time.Time, len(logs))
+	for _, path := range logs {
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil, err
+		}
+		written[path] = info.ModTime()
+	}
+	slices.SortStableFunc(logs, func(a, b string) int { return written[b].Compare(written[a]) })
+	return logs, nil
+}
+
+// lastRateLimitsIn are the windows of the log's last token count that says them, and when it was written.
+func lastRateLimitsIn(path string) (last []rateWindow, at time.Time, isFound bool, err error) {
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return nil, time.Time{}, false, err
+	}
+	for _, line := range strings.Split(string(text), "\n") {
+		if windows, written, ok := rateLimitsOf(line); ok {
+			last, at, isFound = windows, written, true
+		}
+	}
+	return last, at, isFound, nil
 }
