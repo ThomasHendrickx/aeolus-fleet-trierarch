@@ -116,9 +116,13 @@ describe("a ship's tokens", () => {
     const now = new Date().toISOString();
     const rateLimits = { primary: { used_percent: 12.5, window_minutes: 300, resets_at: 1_798_000_000 }, secondary: { used_percent: 40, window_minutes: 10_080, resets_at: 1_798_500_000 } };
 
+    // The machine's Codex is logged in with ChatGPT: its windows come from the logs that login created (#763).
+    const claims = Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_user_id: 'user-1' } })).toString('base64url');
+
     await whileStopped(() => {
+      writeLines(join(machine.home, '.codex', 'auth.json'), [{ auth_mode: 'chatgpt', tokens: { id_token: `header.${claims}.signature`, account_id: 'account-1' } }]);
       writeLines(join(machine.home, '.codex', 'sessions', '2026', '11', '05', 'rollout-2026-11-05T10-00-00-scout.jsonl'), [
-        { timestamp: now, type: 'session_meta', payload: { timestamp: now, cwd: sessionOf(machine, 'scout').folder } },
+        { timestamp: now, type: 'session_meta', payload: { timestamp: now, cwd: sessionOf(machine, 'scout').folder, creator_account_id: 'account-1', creator_user_id: 'user-1' } },
         { timestamp: now, type: 'turn_context', payload: { model: 'gpt-5.6-terra' } },
         { timestamp: now, type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 5000, cached_input_tokens: 3000, output_tokens: 400 } }, rate_limits: rateLimits } },
         { timestamp: now, type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 9000, cached_input_tokens: 6000, output_tokens: 900 } }, rate_limits: rateLimits } },

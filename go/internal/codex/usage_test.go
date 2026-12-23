@@ -1,6 +1,8 @@
 package codex
 
 import (
+	"encoding/base64"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -28,7 +30,8 @@ func capturedTokens(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(text)
+	// The capture was kept without its creator: these stand for the ids Codex writes there.
+	return strings.Replace(string(text), `"cwd":"`+usageFolder+`"`, `"cwd":"`+usageFolder+`","creator_account_id":"account-1","creator_user_id":"user-1"`, 1)
 }
 
 func writeLog(t *testing.T, sessions string, name string, text string) {
@@ -179,8 +182,116 @@ func TestACodexSessionLogIsReadOnFromWhereTheLastReadEnded(t *testing.T) {
 	}
 }
 
+// aLogin is a ChatGPT login as Codex keeps it in auth.json: the account id of its tokens, and the user id its ID token claims.
+func aLogin(account string, user string) string {
+	claims := base64.RawURLEncoding.EncodeToString([]byte(`{"https://api.openai.com/auth":{"chatgpt_user_id":"` + user + `"}}`))
+	return `{"auth_mode":"chatgpt","tokens":{"id_token":"header.` + claims + `.signature","account_id":"` + account + `"}}`
+}
+
+// aSessionsFolder is the sessions folder of a Codex home logged in as auth says; not logged in when it is empty.
+func aSessionsFolder(t *testing.T, auth string) string {
+	t.Helper()
+	sessions := filepath.Join(t.TempDir(), "sessions")
+	if auth != "" {
+		logIn(t, sessions, auth)
+	}
+	return sessions
+}
+
+func logIn(t *testing.T, sessions string, auth string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(filepath.Dir(sessions), "auth.json"), []byte(auth), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// createdBy is the captured log as the login of the account and user created it, its windows' first the percent used given.
+func createdBy(t *testing.T, account string, user string, used string) string {
+	t.Helper()
+	text := strings.Replace(capturedTokens(t), `"creator_account_id":"account-1","creator_user_id":"user-1"`, `"creator_account_id":"`+account+`","creator_user_id":"`+user+`"`, 1)
+	return strings.ReplaceAll(text, `"used_percent":2.0`, `"used_percent":`+used)
+}
+
+func usedPercents(t *testing.T, reader *Usage) []float64 {
+	t.Helper()
+	windows, err := reader.Subscription()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var used []float64
+	for _, window := range windows {
+		used = append(used, window.UsedPercent)
+	}
+	return used
+}
+
+func TestCodexsSubscriptionLeavesOutTheLogsAnotherLoginCreated(t *testing.T) {
+	cases := []struct{ name, account, user string }{
+		{"another account", "account-2", "user-1"},
+		{"another user", "account-1", "user-2"},
+	}
+	for _, each := range cases {
+		t.Run(each.name, func(t *testing.T) {
+			sessions := aSessionsFolder(t, aLogin("account-1", "user-1"))
+			writeLog(t, sessions, "rollout-2026-10-14T08-00-00-own.jsonl", createdBy(t, "account-1", "user-1", "41.0"))
+			for at := range newestLogsSearched {
+				writeLog(t, sessions, fmt.Sprintf("rollout-2026-10-15T%02d-00-00-other.jsonl", at), createdBy(t, each.account, each.user, "99.0"))
+			}
+
+			if got := usedPercents(t, aUsage(sessions, "2026-10-15T00:00:00Z")); !reflect.DeepEqual(got, []float64{41, 0}) {
+				t.Fatalf("used = %v, want the own login's [41 0]", got)
+			}
+		})
+	}
+}
+
+func TestCodexsSubscriptionLeavesOutALogThatNamesNoCreator(t *testing.T) {
+	sessions := aSessionsFolder(t, aLogin("account-1", "user-1"))
+	writeLog(t, sessions, rollout, strings.Replace(capturedTokens(t), `,"creator_account_id":"account-1","creator_user_id":"user-1"`, "", 1))
+
+	if got := usedPercents(t, aUsage(sessions, "2026-10-15T00:00:00Z")); got != nil {
+		t.Fatalf("used = %v, want none", got)
+	}
+}
+
+func TestCodexsSubscriptionIsNoneWithoutAChatGPTLogin(t *testing.T) {
+	cases := []struct{ name, auth string }{
+		{"not logged in", ""},
+		{"an API key", `{"auth_mode":"apikey","OPENAI_API_KEY":"aeolus-test-key"}`},
+		{"an unreadable login", "{"},
+	}
+	for _, each := range cases {
+		t.Run(each.name, func(t *testing.T) {
+			sessions := aSessionsFolder(t, each.auth)
+			writeLog(t, sessions, rollout, capturedTokens(t))
+
+			if got := usedPercents(t, aUsage(sessions, "2026-10-15T00:00:00Z")); got != nil {
+				t.Fatalf("used = %v, want none", got)
+			}
+		})
+	}
+}
+
+func TestCodexsLoginKeyChangesWithTheLoginAndNeverSaysItsIDs(t *testing.T) {
+	sessions := aSessionsFolder(t, aLogin("account-1", "user-1"))
+	reader, ok := any(aUsage(sessions, "2026-10-15T00:00:00Z")).(interface{ LoginKey() string })
+	if !ok {
+		t.Fatal("Codex's usage has no login key")
+	}
+	first, again := reader.LoginKey(), reader.LoginKey()
+	logIn(t, sessions, aLogin("account-2", "user-1"))
+	other := reader.LoginKey()
+
+	if first == "" || first != again || first == other {
+		t.Fatalf("keys = %q, %q, then after a login switch %q, want one key per login", first, again, other)
+	}
+	if strings.Contains(first, "account-1") || strings.Contains(first, "user-1") {
+		t.Fatalf("key %q says an id in clear", first)
+	}
+}
+
 func TestCodexsSubscriptionIsHowMuchOfItsWindowsTheNewestLogsLastTokenCountSaysIsUsed(t *testing.T) {
-	sessions := t.TempDir()
+	sessions := aSessionsFolder(t, aLogin("account-1", "user-1"))
 	writeLog(t, sessions, "rollout-2026-10-14T08-00-00-old.jsonl", strings.ReplaceAll(capturedTokens(t), `"used_percent":2.0`, `"used_percent":99.0`))
 	writeLog(t, sessions, rollout, capturedTokens(t))
 
@@ -199,7 +310,7 @@ func TestCodexsSubscriptionIsHowMuchOfItsWindowsTheNewestLogsLastTokenCountSaysI
 }
 
 func TestCodexsSubscriptionIsNoneBeforeCodexWroteAnySessionLog(t *testing.T) {
-	got, err := aUsage(t.TempDir(), "2026-10-15T00:00:00Z").Subscription()
+	got, err := aUsage(aSessionsFolder(t, aLogin("account-1", "user-1")), "2026-10-15T00:00:00Z").Subscription()
 	if err != nil || got != nil {
 		t.Fatalf("Subscription = %+v, %v, want none", got, err)
 	}
