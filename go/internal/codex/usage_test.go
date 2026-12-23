@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -402,5 +403,40 @@ func TestCodexsSubscriptionPassesOverASessionLogWhoseFirstLineIsCutShort(t *test
 
 	if got := usedPercents(t, aUsage(sessions, "2026-10-15T00:00:00Z")); !reflect.DeepEqual(got, []float64{2, 0}) {
 		t.Fatalf("used = %v, want the written log's [2 0]", got)
+	}
+}
+
+// countedAt is the captured log with every line written at the time given, its windows' first the percent used given.
+func countedAt(t *testing.T, written string, used string) string {
+	t.Helper()
+	text := regexp.MustCompile(`"timestamp":"[^"]*"`).ReplaceAllString(capturedTokens(t), `"timestamp":"`+written+`"`)
+	return strings.ReplaceAll(text, `"used_percent":2.0`, `"used_percent":`+used)
+}
+
+func TestCodexsSubscriptionIsTheNewestTokenCountNotTheNewestSessions(t *testing.T) {
+	sessions := aSessionsFolder(t, aLogin("account-1", "user-1"))
+	writeLog(t, sessions, "rollout-2026-10-14T08-00-00-resumed.jsonl", countedAt(t, "2026-10-15T18:00:00.000Z", "60.0"))
+	writeLog(t, sessions, "rollout-2026-10-15T09-00-00-later.jsonl", countedAt(t, "2026-10-15T10:00:00.000Z", "20.0"))
+
+	if got := usedPercents(t, aUsage(sessions, "2026-10-15T00:00:00Z")); !reflect.DeepEqual(got, []float64{60, 0}) {
+		t.Fatalf("used = %v, want the resumed session's later count [60 0]", got)
+	}
+}
+
+func TestCodexsSubscriptionSearchesASessionResumedAfterManyNewerOnesStarted(t *testing.T) {
+	sessions := aSessionsFolder(t, aLogin("account-1", "user-1"))
+	writeLog(t, sessions, "rollout-2026-10-14T08-00-00-resumed.jsonl", countedAt(t, "2026-10-15T18:00:00.000Z", "60.0"))
+	for at := range newestLogsSearched {
+		name := fmt.Sprintf("rollout-2026-10-15T%02d-00-00-later.jsonl", at)
+		writeLog(t, sessions, name, countedAt(t, "2026-10-15T10:00:00.000Z", "20.0"))
+		// Written before the resumed session was.
+		written := time.Now().Add(-time.Hour)
+		if err := os.Chtimes(filepath.Join(sessions, day, name), written, written); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got := usedPercents(t, aUsage(sessions, "2026-10-15T00:00:00Z")); !reflect.DeepEqual(got, []float64{60, 0}) {
+		t.Fatalf("used = %v, want the resumed session's later count [60 0]", got)
 	}
 }
