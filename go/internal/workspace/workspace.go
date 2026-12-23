@@ -157,11 +157,37 @@ func defaultRef(path string) string {
 	return ""
 }
 
-// Prepare makes the ship's worktree, or takes the one a stop mid-crew left, and answers its folder.
+// fetchedCommit is the commit of the ref in the repository once its origin, when it has one, is fetched.
+func fetchedCommit(repository string, ref string) (string, error) {
+	if exec.Command("git", "-C", repository, "remote", "get-url", remote).Run() == nil {
+		if _, err := git("-C", repository, "fetch", "--quiet", remote); err != nil {
+			return "", err
+		}
+	}
+	return resolve(repository, ref)
+}
+
+// checkOutAgain brings a worktree already there to the ref it is crewed at; one crewed with no ref stays as it is. What the session
+// left uncommitted stays, and git refuses the checkout that would overwrite it.
+func checkOutAgain(at Worktree) error {
+	if at.Ref == "" {
+		return nil
+	}
+	commit, err := fetchedCommit(at.Path, at.Ref)
+	if err == nil {
+		_, err = gitInFolder(at.folder(), "checkout", "--quiet", "--detach", commit)
+	}
+	if err != nil {
+		return fmt.Errorf("check out %s at %s: %w", at.Repository, at.Ref, err)
+	}
+	return nil
+}
+
+// Prepare makes the ship's worktree, or checks out the ref in the one already there, and answers its folder.
 func Prepare(at Worktree) (string, error) {
 	folder := at.folder()
 	if _, err := os.Stat(folder); err == nil {
-		return folder, nil
+		return folder, checkOutAgain(at)
 	}
 	if err := makeParentOf(at); err != nil {
 		return "", err
