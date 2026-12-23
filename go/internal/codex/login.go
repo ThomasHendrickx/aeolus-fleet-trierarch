@@ -6,6 +6,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,7 +82,10 @@ func isCreatedBy(path string, by login) (bool, error) {
 	}
 	defer file.Close()
 	// A first line cut short, of a session just started, is no JSON yet and names nobody.
-	first, _ := bufio.NewReader(file).ReadBytes('\n')
+	first, err := bufio.NewReader(file).ReadBytes('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, fmt.Errorf("read the creator of %s: %w", path, err)
+	}
 	var meta struct {
 		Type    string `json:"type"`
 		Payload struct {
