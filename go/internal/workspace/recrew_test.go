@@ -43,16 +43,15 @@ func aCommitOnUpstream(t *testing.T, upstream string, branch string) string {
 	return revision(t, other, "HEAD")
 }
 
-func TestAShipCrewedAgainHasEachRepositoryAtTheRefItNamesFetchedFirst(t *testing.T) {
+func TestAShipCrewedAgainHasItsMainRepositoryAtTheRefItNamesFetchedFirst(t *testing.T) {
 	for _, kind := range recrewKinds {
 		for _, named := range []string{"the branch", "the commit"} {
 			t.Run(kind.name+" at "+named, func(t *testing.T) {
 				places, entry, upstreams := aCrewedShip(t, kind.isClone)
 				main := aCommitOnUpstream(t, upstreams["aeolus-fleet"], "next")
-				tools := aCommitOnUpstream(t, upstreams["tools"], "next")
-				entry.Workspace.Main.Ref, entry.Workspace.SubRepositories[0].Ref = "next", "next"
+				entry.Workspace.Main.Ref = "next"
 				if named == "the commit" {
-					entry.Workspace.Main.Ref, entry.Workspace.SubRepositories[0].Ref = main, tools
+					entry.Workspace.Main.Ref = main
 				}
 
 				folder, err := places.Prepare(entry, "scout")
@@ -60,10 +59,8 @@ func TestAShipCrewedAgainHasEachRepositoryAtTheRefItNamesFetchedFirst(t *testing
 					t.Fatal(err)
 				}
 
-				for in, want := range map[string]string{MainFolder: main, filepath.Join(SubRepositoriesFolder, "tools"): tools} {
-					if got := revision(t, filepath.Join(folder, in), "HEAD"); got != want {
-						t.Errorf("%s is at %s, want %s", in, got, want)
-					}
+				if got := revision(t, filepath.Join(folder, MainFolder), "HEAD"); got != main {
+					t.Errorf("main/ is at %s, want %s", got, main)
 				}
 			})
 		}
@@ -125,6 +122,144 @@ func TestAShipCrewedAgainWithNoRefKeepsTheCommitItsMainRepositoryIsAt(t *testing
 
 			if got := revision(t, main, "HEAD"); got != was {
 				t.Errorf("main/ is at %s, want it left at %s", got, was)
+			}
+		})
+	}
+}
+
+func TestAShipCrewedAgainReusesEachSubRepositoryAsItIs(t *testing.T) {
+	cases := []struct {
+		name   string
+		change func(t *testing.T, upstream string, entry *reconciler.Entry)
+	}{
+		{"named at a ref with new commits", func(t *testing.T, upstream string, entry *reconciler.Entry) {
+			aCommitOnUpstream(t, upstream, "next")
+			entry.Workspace.SubRepositories[0].Ref = "next"
+		}},
+		{"named at a ref origin lacks", func(_ *testing.T, _ string, entry *reconciler.Entry) {
+			entry.Workspace.SubRepositories[0].Ref = "no-such-branch"
+		}},
+		{"whose origin cannot be fetched", func(t *testing.T, upstream string, _ *reconciler.Entry) {
+			if err := os.RemoveAll(upstream); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, kind := range recrewKinds {
+		for _, each := range cases {
+			t.Run(kind.name+" "+each.name, func(t *testing.T) {
+				places, entry, upstreams := aCrewedShip(t, kind.isClone)
+				tools := filepath.Join(entry.ShipFolder, ShipFolderName, SubRepositoriesFolder, "tools")
+				was := revision(t, tools, "HEAD")
+				each.change(t, upstreams["tools"], &entry)
+
+				if _, err := places.Prepare(entry, "scout"); err != nil {
+					t.Fatal(err)
+				}
+
+				if got := revision(t, tools, "HEAD"); got != was {
+					t.Errorf("tools is at %s, want it left at %s", got, was)
+				}
+			})
+		}
+	}
+}
+
+func TestAShipCrewedAgainKeepsAnIgnoredFileTheRefItNamesTracks(t *testing.T) {
+	for _, kind := range recrewKinds {
+		t.Run(kind.name, func(t *testing.T) {
+			places, entry, upstreams := aCrewedShip(t, kind.isClone)
+			main := filepath.Join(entry.ShipFolder, ShipFolderName, MainFolder)
+			aCommitOnUpstream(t, upstreams["aeolus-fleet"], "next")
+			exclude := strings.TrimSpace(gitIn(t, "-C", main, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"))
+			mkdir(t, filepath.Dir(exclude))
+			writeIn(t, filepath.Dir(exclude), "exclude", "next.txt\n")
+			writeIn(t, main, "next.txt", "the session's own\n")
+			entry.Workspace.Main.Ref = "next"
+
+			_, err := places.Prepare(entry, "scout")
+
+			if want := "check out aeolus-fleet at next: git "; err == nil || !strings.HasPrefix(err.Error(), want) {
+				t.Errorf("Prepare = %v, want it to start with %q", err, want)
+			}
+			if got, err := os.ReadFile(filepath.Join(main, "next.txt")); err != nil || string(got) != "the session's own\n" {
+				t.Errorf("next.txt = %q, %v, want the session's own", got, err)
+			}
+		})
+	}
+}
+
+func TestAShipIsNotMovedAwayFromACommitNoBranchTagOrRemoteHas(t *testing.T) {
+	for _, kind := range recrewKinds {
+		t.Run(kind.name, func(t *testing.T) {
+			places, entry, upstreams := aCrewedShip(t, kind.isClone)
+			main := filepath.Join(entry.ShipFolder, ShipFolderName, MainFolder)
+			commitIn(t, main, "mine.txt")
+			mine := revision(t, main, "HEAD")
+			aCommitOnUpstream(t, upstreams["aeolus-fleet"], "next")
+			entry.Workspace.Main.Ref = "next"
+
+			_, err := places.Prepare(entry, "scout")
+
+			short := strings.TrimSpace(gitIn(t, "-C", main, "rev-parse", "--short", mine))
+			want := "check out aeolus-fleet at next: commit " + short + " is on no branch, tag or remote"
+			if err == nil || !strings.HasPrefix(err.Error(), want) {
+				t.Errorf("Prepare = %v, want it to start with %q", err, want)
+			}
+			if got := revision(t, main, "HEAD"); got != mine {
+				t.Errorf("main/ is at %s, want it left at %s", got, mine)
+			}
+		})
+	}
+}
+
+// aShipCrewedAgainAtABranch is a ship crewed again at the branch next, which its upstream then deletes.
+func aShipCrewedAgainAtABranch(t *testing.T, isClone bool) (Places, reconciler.Entry) {
+	t.Helper()
+	places, entry, upstreams := aCrewedShip(t, isClone)
+	aCommitOnUpstream(t, upstreams["aeolus-fleet"], "next")
+	entry.Workspace.Main.Ref = "next"
+	if _, err := places.Prepare(entry, "scout"); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, "-C", upstreams["aeolus-fleet"], "branch", "-D", "next")
+	return places, entry
+}
+
+func TestAShipIsNotCrewedAtABranchItsOriginDeletedSinceItsLastCrew(t *testing.T) {
+	for _, kind := range recrewKinds {
+		for _, local := range []string{"with no local branch", "with a local branch tracking it"} {
+			t.Run(kind.name+" "+local, func(t *testing.T) {
+				places, entry := aShipCrewedAgainAtABranch(t, kind.isClone)
+				if local == "with a local branch tracking it" {
+					repository := places.Repositories["aeolus-fleet"]
+					gitIn(t, "-C", repository, "branch", "--track", "next", "origin/next")
+				}
+
+				_, err := places.Prepare(entry, "scout")
+
+				if want := "check out aeolus-fleet at next: "; err == nil || !strings.HasPrefix(err.Error(), want) {
+					t.Errorf("Prepare = %v, want it to start with %q", err, want)
+				}
+			})
+		}
+	}
+}
+
+func TestAShipLeavesABranchItsOriginDeletedForTheRefItNames(t *testing.T) {
+	for _, kind := range recrewKinds {
+		t.Run(kind.name, func(t *testing.T) {
+			places, entry := aShipCrewedAgainAtABranch(t, kind.isClone)
+			entry.Workspace.Main.Ref = "main"
+
+			folder, err := places.Prepare(entry, "scout")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			want := revision(t, places.Repositories["aeolus-fleet"], "origin/main")
+			if got := revision(t, filepath.Join(folder, MainFolder), "HEAD"); got != want {
+				t.Errorf("main/ is at %s, want %s", got, want)
 			}
 		})
 	}
