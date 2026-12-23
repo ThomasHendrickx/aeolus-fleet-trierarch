@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/container"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/detection"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/paths"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/usage"
@@ -37,6 +40,8 @@ type Usage struct {
 	NeutralFolder func() (string, error)
 	// Program is Claude Code's command; empty is claude.
 	Program string
+	// ModelToken is the file of the token sessions in containers run on (decision 0039): the turn runs on it; empty on the host, where the turn has the trierarch's own login.
+	ModelToken string
 
 	appended    usage.AppendedLines
 	transcripts map[string]*transcriptTotals
@@ -176,7 +181,7 @@ func (u *Usage) readTranscript(path string, since time.Time, logins *usage.Login
 	return totals, nil
 }
 
-// Subscription is how much of Claude Code's subscription is used now, per window, as a short print-mode turn streams it; none when the turn says nothing of its windows.
+// Subscription is how much of Claude Code's subscription is used now, per window, as a short print-mode turn on the sessions' login streams it; none when the turn says nothing of its windows.
 func (u *Usage) Subscription() ([]usage.Window, error) {
 	folder, err := u.NeutralFolder()
 	if err != nil {
@@ -187,13 +192,41 @@ func (u *Usage) Subscription() ([]usage.Window, error) {
 	if program == "" {
 		program = "claude"
 	}
+	environment, err := u.probeEnvironment(folder)
+	if err != nil {
+		return nil, err
+	}
 	ran := u.Run(context.Background(), detection.Command{
-		Program: program,
-		Args:    []string{"-p", "--model", usageProbeModel, "--max-turns", "1", "--output-format", "stream-json", "--verbose", probePrompt},
-		Dir:     folder,
-		Timeout: ProbeTimeout,
+		Environment: environment,
+		Program:     program,
+		Args:        []string{"-p", "--model", usageProbeModel, "--max-turns", "1", "--output-format", "stream-json", "--verbose", probePrompt},
+		Dir:         folder,
+		Timeout:     ProbeTimeout,
 	})
 	return windowsIn(ran.Stdout), nil
+}
+
+// otherLoginVariables are the variables, besides those of a key, that would take the turn from the sessions' login.
+var otherLoginVariables = []string{container.ModelTokenVariable, "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR"}
+
+// probeEnvironment is the turn's environment: none on the host, which inherits the trierarch's. In containers the trierarch's without any login, the sessions' model token, and a config folder of the turn's own, so no /login or setting of the operator's is read (#761).
+func (u *Usage) probeEnvironment(folder string) ([]string, error) {
+	if u.ModelToken == "" {
+		return nil, nil
+	}
+	read, err := os.ReadFile(u.ModelToken)
+	if err != nil {
+		return nil, fmt.Errorf("read the model token: %w", err)
+	}
+	token := strings.TrimSpace(string(read))
+	if token == "" {
+		return nil, fmt.Errorf("the model token file %s is empty", u.ModelToken)
+	}
+	environment := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return slices.Contains(keyVariables, name) || slices.Contains(otherLoginVariables, name)
+	})
+	return append(environment, container.ModelTokenVariable+"="+token, "CLAUDE_CONFIG_DIR="+filepath.Join(folder, "config")), nil
 }
 
 // rateWindow is one of a rate limit event's windows.

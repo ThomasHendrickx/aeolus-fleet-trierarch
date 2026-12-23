@@ -880,7 +880,7 @@ func newPass(at paths.Paths, kept crew.File, configuration config.Configuration,
 		return trusted
 	}
 
-	read := usageOf(configured, env, home, homesOf(at, configured.Runtime), pass.Store)
+	read := usageOf(configured, env, home, at, pass.Store)
 	read.WorkingTime = func(entry reconciler.Entry, now time.Time) (time.Duration, bool) {
 		return (sessions.Runtime{Sessions: at.Sessions}).WorkingTime(entry.ShipID, entry.ShipFolder, now)
 	}
@@ -947,11 +947,16 @@ func newPass(at paths.Paths, kept crew.File, configuration config.Configuration,
 }
 
 // usageOf reads the usage of the configured harnesses: Claude Code's from its projects folder and a short turn, Codex's from its session logs in CODEX_HOME, or in ~/.codex.
-func usageOf(configured config.Configuration, env map[string]string, home string, homes string, store usage.Store) *usage.Reader {
+func usageOf(configured config.Configuration, env map[string]string, home string, at paths.Paths, store usage.Store) *usage.Reader {
+	// In containers sessions on the subscription run on the model token, so Claude Code's turn does too (#761).
+	modelToken := ""
+	if isInContainers(configured.Runtime) {
+		modelToken = at.ModelToken
+	}
 	return &usage.Reader{
 		Harnesses: map[string]usage.Harness{
 			// In containers each ship's conversations are in its own home (decision 0039).
-			"claude-code": &claudecode.Usage{Projects: claudecode.Projects(home, env["CLAUDE_CONFIG_DIR"]), Homes: homes, MadeAt: usage.FolderMadeAt, Run: detection.Run, NeutralFolder: detection.NeutralFolder},
+			"claude-code": &claudecode.Usage{Projects: claudecode.Projects(home, env["CLAUDE_CONFIG_DIR"]), Homes: homesOf(at, configured.Runtime), ModelToken: modelToken, MadeAt: usage.FolderMadeAt, Run: detection.Run, NeutralFolder: detection.NeutralFolder},
 			"codex":       &codex.Usage{Sessions: filepath.Join(codex.HomeOf(home, env["CODEX_HOME"]), "sessions"), MadeAt: usage.FolderMadeAt},
 		},
 		// Each configured harness's subscription, in the adapters' order, the order init writes them in.
