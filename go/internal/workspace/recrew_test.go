@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/reconciler"
 )
@@ -260,6 +261,30 @@ func TestAShipLeavesABranchItsOriginDeletedForTheRefItNames(t *testing.T) {
 			want := revision(t, places.Repositories["aeolus-fleet"], "origin/main")
 			if got := revision(t, filepath.Join(folder, MainFolder), "HEAD"); got != want {
 				t.Errorf("main/ is at %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+func TestAShipIsNotCrewedAgainWhenItsOriginNeverAnswersTheFetch(t *testing.T) {
+	for _, kind := range recrewKinds {
+		t.Run(kind.name, func(t *testing.T) {
+			places, entry, _ := aCrewedShip(t, kind.isClone)
+			repository := places.Repositories["aeolus-fleet"]
+			gitIn(t, "-C", repository, "config", "protocol.ext.allow", "always")
+			gitIn(t, "-C", repository, "remote", "set-url", "origin", "ext::sleep 20")
+			limit := timeLimit
+			timeLimit = 2 * time.Second
+			t.Cleanup(func() { timeLimit = limit })
+			started := time.Now()
+
+			_, err := places.Prepare(entry, "scout")
+
+			if want := "check out aeolus-fleet at main: git fetch failed: no answer from origin within 2s"; err == nil || err.Error() != want {
+				t.Errorf("Prepare = %v, want %q", err, want)
+			}
+			if took := time.Since(started); took > 10*time.Second {
+				t.Errorf("Prepare took %s, want it ended at the deadline", took)
 			}
 		})
 	}

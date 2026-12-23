@@ -157,9 +157,18 @@ func defaultRef(path string) string {
 	return ""
 }
 
-// fetch fetches the repository's origin, dropping the remote branches origin no longer has.
+// fetch fetches the repository's origin, dropping the remote branches origin no longer has, within the time limit and never asking
+// for credentials.
 func fetch(repository string) error {
-	_, err := git("-C", repository, "fetch", "--quiet", "--prune", remote)
+	ctx, cancel := context.WithTimeout(context.Background(), timeLimit)
+	defer cancel()
+	args := []string{"-C", repository, "fetch", "--quiet", "--prune", remote}
+	fetching := command(ctx, args...)
+	fetching.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	_, err := said(fetching, args)
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("git fetch failed: no answer from %s within %s", remote, timeLimit)
+	}
 	return err
 }
 
