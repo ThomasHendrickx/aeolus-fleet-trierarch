@@ -3,6 +3,8 @@ package claudecode
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -183,6 +185,55 @@ func (u *Usage) readTranscript(path string, since time.Time, logins *usage.Login
 
 // Subscription is how much of Claude Code's subscription is used now, per window, as a short print-mode turn on the sessions' login streams it; none when the turn says nothing of its windows.
 func (u *Usage) Subscription() ([]usage.Window, error) {
+	_, windows, err := u.SubscriptionWithLogin()
+	return windows, err
+}
+
+// LoginKey tells one model token from another without saying it: its hash, empty on the host or without a token.
+func (u *Usage) LoginKey() string {
+	token, err := u.modelToken()
+	if err != nil {
+		return ""
+	}
+	return keyOf(token)
+}
+
+// SubscriptionWithLogin is Subscription with the key of the model token the turn ran on: the token is read once for both.
+func (u *Usage) SubscriptionWithLogin() (string, []usage.Window, error) {
+	token, err := u.modelToken()
+	if err != nil {
+		return "", nil, err
+	}
+	windows, err := u.subscriptionOn(token)
+	return keyOf(token), windows, err
+}
+
+func keyOf(token string) string {
+	if token == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+// modelToken is the token sessions in containers run on; empty on the host.
+func (u *Usage) modelToken() (string, error) {
+	if u.ModelToken == "" {
+		return "", nil
+	}
+	read, err := os.ReadFile(u.ModelToken)
+	if err != nil {
+		return "", fmt.Errorf("read the model token: %w", err)
+	}
+	token := strings.TrimSpace(string(read))
+	if token == "" {
+		return "", fmt.Errorf("the model token file %s is empty", u.ModelToken)
+	}
+	return token, nil
+}
+
+// subscriptionOn are the windows a turn on the token says.
+func (u *Usage) subscriptionOn(token string) ([]usage.Window, error) {
 	folder, err := u.NeutralFolder()
 	if err != nil {
 		return nil, err
@@ -192,12 +243,8 @@ func (u *Usage) Subscription() ([]usage.Window, error) {
 	if program == "" {
 		program = "claude"
 	}
-	environment, err := u.probeEnvironment(folder)
-	if err != nil {
-		return nil, err
-	}
 	ran := u.Run(context.Background(), detection.Command{
-		Environment: environment,
+		Environment: probeEnvironment(folder, token),
 		Program:     program,
 		Args:        []string{"-p", "--model", usageProbeModel, "--max-turns", "1", "--output-format", "stream-json", "--verbose", probePrompt},
 		Dir:         folder,
@@ -210,23 +257,15 @@ func (u *Usage) Subscription() ([]usage.Window, error) {
 var otherLoginVariables = []string{container.ModelTokenVariable, "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR"}
 
 // probeEnvironment is the turn's environment: none on the host, which inherits the trierarch's. In containers the trierarch's without any login, the sessions' model token, and a config folder of the turn's own, so no /login or setting of the operator's is read (#761).
-func (u *Usage) probeEnvironment(folder string) ([]string, error) {
-	if u.ModelToken == "" {
-		return nil, nil
-	}
-	read, err := os.ReadFile(u.ModelToken)
-	if err != nil {
-		return nil, fmt.Errorf("read the model token: %w", err)
-	}
-	token := strings.TrimSpace(string(read))
+func probeEnvironment(folder string, token string) []string {
 	if token == "" {
-		return nil, fmt.Errorf("the model token file %s is empty", u.ModelToken)
+		return nil
 	}
 	environment := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		name, _, _ := strings.Cut(entry, "=")
 		return slices.Contains(keyVariables, name) || slices.Contains(otherLoginVariables, name)
 	})
-	return append(environment, container.ModelTokenVariable+"="+token, "CLAUDE_CONFIG_DIR="+filepath.Join(folder, "config")), nil
+	return append(environment, container.ModelTokenVariable+"="+token, "CLAUDE_CONFIG_DIR="+filepath.Join(folder, "config"))
 }
 
 // rateWindow is one of a rate limit event's windows.

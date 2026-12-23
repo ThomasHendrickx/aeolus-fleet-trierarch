@@ -100,7 +100,7 @@ type subscriptionRead struct {
 	login   string
 }
 
-// Reader reads the harnesses' usage. Every 5 minutes it reads the tokens each ship it crews used per model and login (api keys K8), since its folder was made, and estimates their cost from the prices. A harness's subscription is read at start, then again only once 30 minutes passed and the harness's ships did work since: Claude Code's read is a turn of its own. A read that fails keeps what was read before. A login switch drops what was read and reads again at once (#763).
+// Reader reads the harnesses' usage. Every 5 minutes it reads the tokens each ship it crews used per model and login (api keys K8), since its folder was made, and estimates their cost from the prices. A harness's subscription is read at start, then again only once 30 minutes passed and the harness's ships did work since: Claude Code's read is a turn of its own. A read that fails keeps what was read before. A login switch, or in containers another model token, drops what was read and reads again at once (#763).
 type Reader struct {
 	// Harnesses are the readers by harness; a harness with none says nothing.
 	Harnesses map[string]Harness
