@@ -323,3 +323,83 @@ func TestInContainersClaudeCodesSubscriptionRunsNoTurnWithoutAModelToken(t *test
 		})
 	}
 }
+
+type noShips struct{}
+
+func (noShips) Load() (reconciler.State, error) { return reconciler.State{}, nil }
+
+// aTurnSaying is a turn that says its five hour window is used this much.
+func aTurnSaying(used string) detection.Ran {
+	return detection.Ran{Stdout: `{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":` + used + `,"resetsAt":1797000000}}}}`}
+}
+
+func aReaderOf(t *testing.T, claudeCode *Usage) *usage.Reader {
+	t.Helper()
+	return &usage.Reader{
+		Harnesses:  map[string]usage.Harness{"claude-code": claudeCode},
+		Configured: []string{"claude-code"},
+		Store:      noShips{},
+		Now:        func() time.Time { return utc("2026-12-01T10:00:00Z") },
+		Log:        func(line string) { t.Log(line) },
+	}
+}
+
+func TestInContainersTheWindowsOfAReplacedOrRemovedModelTokenAreNotKept(t *testing.T) {
+	cases := []struct {
+		name   string
+		change func(t *testing.T, token string)
+	}{
+		{"replaced", func(t *testing.T, token string) { writeFile(t, token, []byte("another-token")) }},
+		{"emptied", func(t *testing.T, token string) { writeFile(t, token, nil) }},
+		{"removed", func(t *testing.T, token string) {
+			if err := os.Remove(token); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, each := range cases {
+		t.Run(each.name, func(t *testing.T) {
+			claudeCode, _ := aProbeOnTheToken(t, "the-sessions-token")
+			turn := aTurnSaying("0.9")
+			claudeCode.Run = func(context.Context, detection.Command) detection.Ran { return turn }
+			reader := aReaderOf(t, claudeCode)
+			if _, err := reader.Read(); err != nil {
+				t.Fatal(err)
+			}
+			// The next turn says nothing of its windows, and no ship did work since.
+			turn = detection.Ran{}
+			each.change(t, claudeCode.ModelToken)
+
+			got, err := reader.Read()
+
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Subscriptions) != 0 {
+				t.Fatalf("Subscriptions = %+v, want none", got.Subscriptions)
+			}
+		})
+	}
+}
+
+func TestInContainersAModelTokenReplacedDuringTheTurnIsReadAgainOnTheNextPass(t *testing.T) {
+	claudeCode, _ := aProbeOnTheToken(t, "the-sessions-token")
+	claudeCode.Run = func(context.Context, detection.Command) detection.Ran {
+		writeFile(t, claudeCode.ModelToken, []byte("another-token"))
+		return aTurnSaying("0.9")
+	}
+	reader := aReaderOf(t, claudeCode)
+	if _, err := reader.Read(); err != nil {
+		t.Fatal(err)
+	}
+	claudeCode.Run = func(context.Context, detection.Command) detection.Ran { return aTurnSaying("0.1") }
+
+	got, err := reader.Read()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Subscriptions) != 1 || got.Subscriptions[0].Windows[0].UsedPercent != 10 {
+		t.Fatalf("Subscriptions = %+v, want the new token's 10 percent", got.Subscriptions)
+	}
+}
