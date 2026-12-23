@@ -14,13 +14,13 @@ import (
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/usage"
 )
 
-// newestLogsSearched is how many of the newest session logs are searched for the subscription's windows.
+// newestLogsSearched is how many of the login's newest session logs are searched for the subscription's windows.
 const newestLogsSearched = 10
 
 // rolloutName is a session log's name, the start of its session in it.
 var rolloutName = regexp.MustCompile(`(^|/)rollout-[^/]*\.jsonl$`)
 
-// Usage is what Codex says of its usage (#353), from its session logs (rollout files under `sessions/<year>/<month>/<day>/`). A session log starts with the folder it ran in; each turn names its model, and each token count the session's total so far, so a turn's tokens are what the total grew by since the count before, counted to the login of the session that ran when it was written, when the ship's logins are given (api keys K8). Codex's input counts what it read from the cache: the input here is without it. Each token count also says how much of the subscription's windows is used: the newest log's last one is read. Codex documents no format for them: the reader is tested on a captured one.
+// Usage is what Codex says of its usage (#353), from its session logs (rollout files under `sessions/<year>/<month>/<day>/`). A session log starts with the folder it ran in; each turn names its model, and each token count the session's total so far, so a turn's tokens are what the total grew by since the count before, counted to the login of the session that ran when it was written, when the ship's logins are given (api keys K8). Codex's input counts what it read from the cache: the input here is without it. Each token count also says how much of the subscription's windows is used: the last one of the newest log the current login created is read. Codex documents no format for them: the reader is tested on a captured one.
 type Usage struct {
 	// Sessions is Codex's sessions folder: `sessions` in CODEX_HOME, or in `~/.codex`.
 	Sessions string
@@ -239,11 +239,23 @@ func rateLimitsOf(line string) ([]rateWindow, bool) {
 	return windows, true
 }
 
-// Subscription is how much of Codex's subscription is used now, per window, as the newest session log's last token count says it; none before Codex wrote any that says it.
+// Subscription is how much of Codex's subscription is used now, per window, as the last token count of the newest session log the current login created says it; none without a ChatGPT login, or before it wrote any that says it (#763).
 func (u *Usage) Subscription() ([]usage.Window, error) {
+	now, ok := u.loginNow()
+	if !ok {
+		return nil, nil
+	}
 	logs := u.sessionLogs()
-	logs = logs[max(0, len(logs)-newestLogsSearched):]
-	for at := len(logs) - 1; at >= 0; at-- {
+	searched := 0
+	for at := len(logs) - 1; at >= 0 && searched < newestLogsSearched; at-- {
+		isOwn, err := isCreatedBy(logs[at], now)
+		if err != nil {
+			return nil, err
+		}
+		if !isOwn {
+			continue
+		}
+		searched++
 		text, err := os.ReadFile(logs[at])
 		if err != nil {
 			return nil, err
