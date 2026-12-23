@@ -157,17 +157,91 @@ func defaultRef(path string) string {
 	return ""
 }
 
-// Prepare makes the ship's worktree, or takes the one a stop mid-crew left, and answers its folder.
+// fetch fetches the repository's origin, dropping the remote branches origin no longer has, within the time limit and never asking
+// for credentials.
+func fetch(repository string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeLimit)
+	defer cancel()
+	args := []string{"-C", repository, "fetch", "--quiet", "--prune", remote}
+	fetching := command(ctx, args...)
+	fetching.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	_, err := said(fetching, args)
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("git fetch failed: no answer from %s within %s", remote, timeLimit)
+	}
+	return err
+}
+
+// fetchedCommit is the commit of the ref in the repository once its origin, when it has one, is fetched. A local branch that tracks a
+// branch origin no longer has is not the ref.
+func fetchedCommit(repository string, ref string) (string, error) {
+	if exec.Command("git", "-C", repository, "remote", "get-url", remote).Run() == nil {
+		if err := fetch(repository); err != nil {
+			return "", err
+		}
+		if _, has := remoteBranch(repository, ref); !has && isTracking(repository, ref) {
+			return "", fmt.Errorf("%s has no branch %s", remote, ref)
+		}
+	}
+	return resolve(repository, ref)
+}
+
+// isTracking says whether the repository has a local branch of that name which tracks a branch of origin.
+func isTracking(repository string, branch string) bool {
+	if exec.Command("git", "-C", repository, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch).Run() != nil {
+		return false
+	}
+	out, err := exec.Command("git", "-C", repository, "config", "branch."+branch+".remote").Output()
+	return err == nil && strings.TrimSpace(string(out)) == remote
+}
+
+// moveToRef brings a repository already in a ship's folder to the ref it is crewed at; one crewed with no ref stays as it is. gitIn
+// runs git in that folder, and take brings the commit there when the folder has not got it. What the session left uncommitted or
+// ignored stays, and git refuses the checkout that would overwrite it. A commit the session made that no branch, tag or remote has
+// is never left behind.
+func moveToRef(at Worktree, gitIn func(folder string, args ...string) (string, error), take func(commit string) error) (err error) {
+	if at.Ref == "" {
+		return nil
+	}
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("check out %s at %s: %w", at.Repository, at.Ref, err)
+		}
+	}()
+	folder := at.folder()
+	// Read before the fetch, which drops the remote branches that held what was pushed and then deleted.
+	unpushed, err := gitIn(folder, "log", "--no-show-signature", "--format=%h", "HEAD", "--not", "--branches", "--tags", "--remotes")
+	if err != nil {
+		return err
+	}
+	commit, err := fetchedCommit(at.Path, at.Ref)
+	if err != nil {
+		return err
+	}
+	if err := take(commit); err != nil {
+		return err
+	}
+	if newest, _, _ := strings.Cut(unpushed, "\n"); newest != "" {
+		if _, err := gitIn(folder, "merge-base", "--is-ancestor", "HEAD", commit); err != nil {
+			return fmt.Errorf("commit %s is on no branch, tag or remote; push it or put it on a branch", newest)
+		}
+	}
+	_, err = gitIn(folder, "checkout", "--quiet", "--no-overwrite-ignore", "--detach", commit)
+	return err
+}
+
+// Prepare makes the ship's worktree, or moves the one already there to the ref, and answers its folder.
 func Prepare(at Worktree) (string, error) {
 	folder := at.folder()
 	if _, err := os.Stat(folder); err == nil {
-		return folder, nil
+		// A worktree shares its repository's objects, so the commit is there already.
+		return folder, moveToRef(at, gitInFolder, func(string) error { return nil })
 	}
 	if err := makeParentOf(at); err != nil {
 		return "", err
 	}
 	// A repository with no remote, or one that cannot be reached now, is made from as it is.
-	_ = exec.Command("git", "-C", at.Path, "fetch", "--quiet", remote).Run()
+	_ = fetch(at.Path)
 	args := []string{"-C", at.Path, "worktree", "add", "--detach", folder}
 	ref := defaultRef(at.Path)
 	if at.Ref != "" {
@@ -285,7 +359,11 @@ func (p Places) prepare(entry reconciler.Entry, shipName string) (string, error)
 	if entry.ShipFolder == "" {
 		return "", errors.New("a ship folder is made only in its ship's folder")
 	}
-	makeOne := func(named reconciler.RepositoryAt, folder string) error {
+	makeOne := func(named reconciler.RepositoryAt, folder string, isMain bool) error {
+		// A sub-repository already there is reused as it is: only the main repository moves to its ref.
+		if _, err := os.Stat(folder); err == nil && !isMain {
+			return nil
+		}
 		repository, ok := p.Repositories[named.Repository]
 		if !ok {
 			return fmt.Errorf("the configuration has no repository %s", named.Repository)
