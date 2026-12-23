@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -259,5 +260,66 @@ func TestInContainersAClaudeCodeShipCrewedFreshHasItsTokensReadFromTheHomeInItsS
 
 	if want := []usage.HourTokens{opus, sonnet}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("tokens = %+v, want %+v", got, want)
+	}
+}
+
+// aProbeOnTheToken is a usage in containers, its model token file holding the text given, and every command it ran.
+func aProbeOnTheToken(t *testing.T, token string) (*Usage, *[]detection.Command) {
+	t.Helper()
+	reader := aUsage(t.TempDir(), "2026-10-09T00:00:00Z", notLoggedIn)
+	reader.ModelToken = filepath.Join(t.TempDir(), "model-token")
+	writeFile(t, reader.ModelToken, []byte(token))
+	asked := &[]detection.Command{}
+	reader.Run = func(_ context.Context, command detection.Command) detection.Ran {
+		*asked = append(*asked, command)
+		return notLoggedIn
+	}
+	return reader, asked
+}
+
+func TestInContainersClaudeCodesSubscriptionTurnRunsOnTheSessionsTokenAndNoOtherLogin(t *testing.T) {
+	others := []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_OAUTH_TOKEN"}
+	for _, name := range others {
+		t.Setenv(name, "the-trierarchs-own")
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", "/home/operator/.claude")
+	reader, asked := aProbeOnTheToken(t, "the-sessions-token\n")
+
+	if _, err := reader.Subscription(); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(*asked) != 1 {
+		t.Fatalf("ran %d commands, want one turn", len(*asked))
+	}
+	command := (*asked)[0]
+	got := map[string]string{}
+	for _, entry := range command.Environment {
+		name, value, _ := strings.Cut(entry, "=")
+		if slices.Contains(others, name) || name == "CLAUDE_CONFIG_DIR" {
+			got[name] = value
+		}
+	}
+	// A config folder of its own holds no /login and no settings of the operator's.
+	want := map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "the-sessions-token", "CLAUDE_CONFIG_DIR": filepath.Join(command.Dir, "config")}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the turn's login variables = %v, want %v", got, want)
+	}
+}
+
+func TestInContainersClaudeCodesSubscriptionRunsNoTurnWithoutAModelToken(t *testing.T) {
+	for name, missing := range map[string]bool{"missing": true, "empty": false} {
+		t.Run(name, func(t *testing.T) {
+			reader, asked := aProbeOnTheToken(t, " \n")
+			if missing {
+				reader.ModelToken += "-missing"
+			}
+
+			got, err := reader.Subscription()
+
+			if err == nil || got != nil || len(*asked) != 0 {
+				t.Fatalf("Subscription = %+v, %v after %d commands, want an error and no turn", got, err, len(*asked))
+			}
+		})
 	}
 }
