@@ -22,6 +22,9 @@ const TokensReadEvery = 5 * time.Minute
 // SubscriptionReadEvery is how often a harness's subscription is read at most: Claude Code's costs a short turn of its own.
 const SubscriptionReadEvery = 30 * time.Minute
 
+// ResetReadEvery is how often a subscription with a window past its reset is read at most.
+const ResetReadEvery = 5 * time.Minute
+
 // Window is one window of a harness's subscription: how long it is, how much of it is used, and when it starts again.
 type Window struct {
 	WindowMinutes float64
@@ -98,9 +101,32 @@ type subscriptionRead struct {
 	at      time.Time
 	tokens  float64
 	login   string
+	// triedAt is when it was last read, also by a read that gave nothing newer.
+	triedAt time.Time
+	// isOld says a window of it had reset already when it was read, so it is older than that reset.
+	isOld bool
 }
 
-// Reader reads the harnesses' usage. Every 5 minutes it reads the tokens each ship it crews used per model and login (api keys K8), since its folder was made, and estimates their cost from the prices. A harness's subscription is read at start, then again only once 30 minutes passed and the harness's ships did work since: Claude Code's read is a turn of its own. A read that fails keeps what was read before. A login switch, or in containers another model token, drops what was read and reads again at once (#763).
+// isPastReset says whether the reading is older than a reset that passed by now.
+func (s subscriptionRead) isPastReset(now time.Time) bool {
+	return s.isOld || slices.ContainsFunc(s.windows, func(window Window) bool {
+		return window.ResetsAt.After(s.at) && !window.ResetsAt.After(now)
+	})
+}
+
+// lastResetOf is the latest reset of the windows that passed by now; false when none did.
+func lastResetOf(windows []Window, now time.Time) (time.Time, bool) {
+	var last time.Time
+	isPassed := false
+	for _, window := range windows {
+		if !window.ResetsAt.After(now) && (!isPassed || window.ResetsAt.After(last)) {
+			last, isPassed = window.ResetsAt, true
+		}
+	}
+	return last, isPassed
+}
+
+// Reader reads the harnesses' usage. Every 5 minutes it reads the tokens each ship it crews used per model and login (api keys K8), since its folder was made, and estimates their cost from the prices. A harness's subscription is read at start, then again once 30 minutes passed and the harness's ships did work since (Claude Code's read is a turn of its own), or once a window's reset passed, with no work needed and at most every 5 minutes (#117). A window past its reset is reported as 0 % used, and a reading that already was past it is never stamped as read now. A read that fails keeps what was read before. A login switch, or in containers another model token, drops what was read and reads again at once (#763).
 type Reader struct {
 	// Harnesses are the readers by harness; a harness with none says nothing.
 	Harnesses map[string]Harness
@@ -146,7 +172,11 @@ func (r *Reader) Read() (Usage, error) {
 		}
 		windows := []WindowReport{}
 		for _, window := range last.windows {
-			windows = append(windows, WindowReport{WindowMinutes: window.WindowMinutes, UsedPercent: window.UsedPercent, ResetsAt: isoOf(window.ResetsAt)})
+			used := window.UsedPercent
+			if !window.ResetsAt.After(now) {
+				used = 0
+			}
+			windows = append(windows, WindowReport{WindowMinutes: window.WindowMinutes, UsedPercent: used, ResetsAt: isoOf(window.ResetsAt)})
 		}
 		read.Subscriptions = append(read.Subscriptions, Subscription{Harness: harness, ReadAt: isoOf(last.at), Windows: windows})
 	}
@@ -264,8 +294,12 @@ func (r *Reader) readSubscription(harness string, now time.Time) {
 	if login != last.login {
 		last, isRead = subscriptionRead{}, false
 	}
-	if isRead && (now.Sub(last.at) < SubscriptionReadEvery || tokens == last.tokens) {
-		return
+	if isRead {
+		isResetDue := last.isPastReset(now) && now.Sub(last.triedAt) >= ResetReadEvery
+		isWorkDue := now.Sub(last.at) >= SubscriptionReadEvery && tokens != last.tokens
+		if !isResetDue && !isWorkDue {
+			return
+		}
 	}
 	var windows []Window
 	if reader, ok := r.Harnesses[harness]; ok {
@@ -289,11 +323,20 @@ func (r *Reader) readSubscription(harness string, now time.Time) {
 		r.subscriptions = map[string]subscriptionRead{}
 	}
 	if windows == nil && last.windows != nil {
-		last.tokens = tokens
+		last.tokens, last.triedAt = tokens, now
 		r.subscriptions[harness] = last
 		return
 	}
-	r.subscriptions[harness] = subscriptionRead{windows: windows, at: now, tokens: tokens, login: login}
+	at := now
+	reset, isOld := lastResetOf(windows, now)
+	if isOld {
+		// The harness gave nothing newer than the reset: the reading keeps the time of the one before, or else of the reset.
+		at = reset
+		if last.windows != nil {
+			at = last.at
+		}
+	}
+	r.subscriptions[harness] = subscriptionRead{windows: windows, at: at, tokens: tokens, login: login, triedAt: now, isOld: isOld}
 }
 
 // isoOf is the time as JavaScript's toISOString says it, as today's trierarch reports it: UTC, to the millisecond.

@@ -191,7 +191,7 @@ func TestAShipsTokensAndTheirCostAreReportedAsTheReportSaysThem(t *testing.T) {
 
 func TestASubscriptionIsReadAgainOnlyOnceThirtyMinutesPassedAndItsHarnesssShipsDidWorkSince(t *testing.T) {
 	tokens := []HourTokens{{Model: "claude-opus-5-5", Hour: at("2026-11-05T09:00:00Z"), Tokens: Tokens{Input: 1}}}
-	claudeCode := &aHarness{tokens: map[string][]HourTokens{"shp_scout": tokens}, windows: []Window{{WindowMinutes: 300}}}
+	claudeCode := &aHarness{tokens: map[string][]HourTokens{"shp_scout": tokens}, windows: []Window{{WindowMinutes: 300, ResetsAt: at("2026-11-05T15:00:00Z")}}}
 	reader, clock, _ := aReader(map[string]Harness{"claude-code": claudeCode}, aShipEntry("shp_scout", "claude-code", "/worktrees/aeolus-fleet/scout"))
 	mustRead(t, reader)
 
