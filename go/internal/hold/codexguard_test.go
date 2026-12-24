@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/testsocket"
 )
 
 func TestTheHoldChecksCodexGuardTrustBeforeFirstAndResumedTurns(t *testing.T) {
@@ -43,7 +45,7 @@ func TestTheHoldChecksCodexGuardTrustBeforeFirstAndResumedTurns(t *testing.T) {
 }
 
 func TestTheHoldListensBeforePreparingItsFirstHarnessTurn(t *testing.T) {
-	files := FilesOf(shortFolder(t), ship)
+	files := FilesOf(testsocket.Dir(t), ship)
 	options := Options{
 		Files:   files,
 		Folder:  t.TempDir(),

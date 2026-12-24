@@ -19,6 +19,8 @@ import (
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/reconciler"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/sessions"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/trash/trashtest"
+
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/testsocket"
 )
 
 const scout = "shp_01m6jyczpnpp5c0vxh54c966cy"
@@ -745,10 +747,7 @@ func TestInContainersALinkASessionPlantedInItsShipsHomeIsNeverWrittenThroughAcro
 		t.Fatal(err)
 	}
 	// A short folder: a hold's socket path has a limit t.TempDir's names exceed.
-	folder, err := os.MkdirTemp("", "sessions")
-	if err != nil {
-		t.Fatal(err)
-	}
+	folder := testsocket.Dir(t)
 	held := sessions.Runtime{Sessions: folder, Program: []string{program}, Version: "1.2.3", BootedAt: func() time.Time { return time.Now().Add(-time.Hour) }}
 	// The container's run, which these tests do not start: a session that takes its lines.
 	held.HeldAs = func(session sessions.Start, _ hold.Files) (sessions.Start, error) {

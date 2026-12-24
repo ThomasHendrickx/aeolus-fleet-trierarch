@@ -21,6 +21,8 @@ import (
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/mcpproxy"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/mcpservers"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/permissions"
+
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/testsocket"
 )
 
 // TestMain lets this test binary be the trierarch program the proxy is started as: `<binary> proxy ...`, of the version AEOLUS_TEST_PROXY_VERSION names.
@@ -338,10 +340,7 @@ func (askedCheck) Check(context.Context, string, approval.Call, approval.Trigger
 
 func TestTheProxyCarriesAPermissionCallToTheTrierarchsApprovalCheckAndAnswersAtOnce(t *testing.T) {
 	runtime := aRuntime(t)
-	short, err := os.MkdirTemp("", "permission-check-")
-	if err != nil {
-		t.Fatal(err)
-	}
+	short := testsocket.Dir(t)
 	t.Cleanup(func() { _ = os.RemoveAll(short) })
 	runtime.Folder = short
 	folder := filepath.Join(runtime.Sessions, scout)

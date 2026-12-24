@@ -12,6 +12,8 @@ import (
 
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/hold"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/sessions"
+
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/testsocket"
 )
 
 // TestARealClaudeCodeSessionListsOnlyTheCrewedMCPServerNoneOfTheUsersOrTheFolders runs the installed Claude Code under a hold, in a throwaway
@@ -42,10 +44,7 @@ func TestARealClaudeCodeSessionListsOnlyTheCrewedMCPServerNoneOfTheUsersOrTheFol
 		}
 	}
 	// A short folder: a hold's socket path has a limit t.TempDir's names exceed.
-	folder, err := os.MkdirTemp("", "sessions")
-	if err != nil {
-		t.Fatal(err)
-	}
+	folder := testsocket.Dir(t)
 	program, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/testsocket"
 )
 
 const scout = "shp_01m6jyczpnpp5c0vxh54c966cy"
@@ -107,10 +109,7 @@ func (f *aFleet) called() []call {
 // someSockets are the sockets of a root of their own for the fleet at the URL, the crew token the one given, every caller allowed unless refused.
 func someSockets(t *testing.T, fleetURL string, crewToken *string, isRefused bool) *Sockets {
 	t.Helper()
-	root, err := os.MkdirTemp("", "sockets")
-	if err != nil {
-		t.Fatal(err)
-	}
+	root := testsocket.Dir(t)
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	sockets := New(Options{
 		Root:        root,
@@ -540,10 +539,7 @@ func TestAClosedSocketAnswersNoMoreAndItsFileIsGone(t *testing.T) {
 
 func TestASocketLeftByATrierarchThatStoppedIsOpenedAgain(t *testing.T) {
 	fleet := aFleetAnswering(t, 200, "application/json", `{}`)
-	root, err := os.MkdirTemp("", "sockets")
-	if err != nil {
-		t.Fatal(err)
-	}
+	root := testsocket.Dir(t)
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	left := filepath.Join(root, scout, "fleet.sock")
 	_ = os.MkdirAll(filepath.Dir(left), 0o700)

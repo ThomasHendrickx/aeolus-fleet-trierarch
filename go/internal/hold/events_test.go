@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/testsocket"
 )
 
 func TestHoldRotatesEventsAtTenMegabytesAndKeepsOneBackup(t *testing.T) {
@@ -25,7 +27,7 @@ func TestHoldRotatesEventsAtTenMegabytesAndKeepsOneBackup(t *testing.T) {
 		{"next rotation replaces the backup", "1\n" + fullLine + "2\n", "2\n", fullLine},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := shortFolder(t)
+			dir := testsocket.Dir(t)
 			files := FilesOf(dir, ship)
 			if err := os.MkdirAll(files.Folder, 0o700); err != nil {
 				t.Fatal(err)
@@ -56,7 +58,7 @@ func TestHoldRotatesEventsAtTenMegabytesAndKeepsOneBackup(t *testing.T) {
 }
 
 func TestHoldKeepsPendingEventsAfterTheHarnessExits(t *testing.T) {
-	dir := shortFolder(t)
+	dir := testsocket.Dir(t)
 	path := filepath.Join(dir, "events.jsonl")
 	events, err := openEventLog(path)
 	if err != nil {

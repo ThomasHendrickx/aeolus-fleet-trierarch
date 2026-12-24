@@ -37,6 +37,8 @@ import (
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/state"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/workspace"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/test/fakemodel"
+
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/testsocket"
 )
 
 // The guard of a Claude Code session in a container (#631), as this computer runs it: the trierarch's own container runtime, holds,
@@ -180,10 +182,7 @@ func TestARealClaudeCodeGuardProofPassesInAContainerOfTheSessionImage(t *testing
 		t.Skip("runs Claude Code in a real container: only with AEOLUS_TEST_CLAUDE_CODE=1 and AEOLUS_TEST_SESSION_IMAGE")
 	}
 	// A short place of ships: a socket's path has a limit t.TempDir's names exceed.
-	made, err := os.MkdirTemp("", "g")
-	if err != nil {
-		t.Fatal(err)
-	}
+	made := testsocket.Dir(t)
 	ships, err := filepath.EvalSymlinks(made)
 	if err != nil {
 		t.Fatal(err)
@@ -251,10 +250,7 @@ func aRealContainerSession(t *testing.T, sets string) *realContainerSession {
 		t.Skip("runs Claude Code in a real container: only with AEOLUS_TEST_CLAUDE_CODE=1 and AEOLUS_TEST_SESSION_IMAGE")
 	}
 	// A short home: a socket's path has a limit t.TempDir's names exceed.
-	made, err := os.MkdirTemp("", "g")
-	if err != nil {
-		t.Fatal(err)
-	}
+	made := testsocket.Dir(t)
 	home, err := filepath.EvalSymlinks(made)
 	if err != nil {
 		t.Fatal(err)

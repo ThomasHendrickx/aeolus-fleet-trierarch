@@ -17,6 +17,8 @@ import (
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/mcpconfiguration"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/mcpproxy"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/proxytoken"
+
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/testsocket"
 )
 
 const scout = "shp_01m6jyczpnpp5c0vxh54c966cy"
@@ -34,10 +36,7 @@ const aHarness = `echo $$ > harness.pid; env > harness.env; while read -r line; 
 
 func aRuntime(t *testing.T) Runtime {
 	t.Helper()
-	sessions, err := os.MkdirTemp("", "sessions")
-	if err != nil {
-		t.Fatal(err)
-	}
+	sessions := testsocket.Dir(t)
 	program, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
