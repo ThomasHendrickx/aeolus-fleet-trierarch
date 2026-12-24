@@ -114,7 +114,7 @@ describe("a ship's tokens", () => {
     await aMachineWith(['codex']);
     const scout = await aRunningScoutOn('codex');
     const now = new Date().toISOString();
-    const rateLimits = { primary: { used_percent: 12.5, window_minutes: 300, resets_at: 1_798_000_000 }, secondary: { used_percent: 40, window_minutes: 10_080, resets_at: 1_798_500_000 } };
+    const rateLimits = { primary: { used_percent: 12.5, window_minutes: 300, resets_at: 2_000_000_000 }, secondary: { used_percent: 40, window_minutes: 10_080, resets_at: 2_000_500_000 } };
 
     // The machine's Codex is logged in with ChatGPT: its windows come from the logs that login created (#763).
     const claims = Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_user_id: 'user-1' } })).toString('base64url');
@@ -133,15 +133,15 @@ describe("a ship's tokens", () => {
       .poll(() => shipModelsOf(scout), { timeout: REPORTED_WITHIN_MS })
       .toEqual([{ model: 'gpt-5.6-terra', login: 'subscription', tokens: { input: 3000, output: 900, cacheRead: 6000, cacheWrite: 0 }, estimatedCostUsd: 0.02 }]);
     await expect(windowsOf('codex')).resolves.toEqual([
-      { windowMinutes: 300, usedPercent: 12.5, resetsAt: '2026-12-23T04:26:40.000Z' },
-      { windowMinutes: 10_080, usedPercent: 40, resetsAt: '2026-12-28T23:20:00.000Z' },
+      { windowMinutes: 300, usedPercent: 12.5, resetsAt: '2033-05-18T03:33:20.000Z' },
+      { windowMinutes: 10_080, usedPercent: 40, resetsAt: '2033-05-23T22:26:40.000Z' },
     ]);
   });
 });
 
 describe("Claude Code's subscription", () => {
   it('is reported by its windows, from the rate limit event a short print-mode turn streams', async () => {
-    const event = { type: 'rate_limit_event', rate_limit_info: { unifiedWindows: { five_hour: { utilization: 0.256, resetsAt: 1_798_000_000 }, seven_day: { utilization: 0.5, resetsAt: 1_798_500_000 }, an_unknown_window: { utilization: 0.1, resetsAt: 1_798_000_000 } } } };
+    const event = { type: 'rate_limit_event', rate_limit_info: { unifiedWindows: { five_hour: { utilization: 0.256, resetsAt: 2_000_000_000 }, seven_day: { utilization: 0.5, resetsAt: 2_000_500_000 }, an_unknown_window: { utilization: 0.1, resetsAt: 2_000_000_000 } } } };
 
     await aMachineWith([], (each) => {
       each.streamRateLimitEvent(JSON.stringify(event));
@@ -150,8 +150,8 @@ describe("Claude Code's subscription", () => {
     await expect
       .poll(() => windowsOf('claude-code'), { timeout: REPORTED_WITHIN_MS })
       .toEqual([
-        { windowMinutes: 300, usedPercent: 25.6, resetsAt: '2026-12-23T04:26:40.000Z' },
-        { windowMinutes: 10_080, usedPercent: 50, resetsAt: '2026-12-28T23:20:00.000Z' },
+        { windowMinutes: 300, usedPercent: 25.6, resetsAt: '2033-05-18T03:33:20.000Z' },
+        { windowMinutes: 10_080, usedPercent: 50, resetsAt: '2033-05-23T22:26:40.000Z' },
       ]);
     expect(machine.callsOf('claude')).toContain('-p --model haiku --max-turns 1 --output-format stream-json --verbose Reply OK');
   });
