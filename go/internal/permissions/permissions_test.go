@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/approval"
+
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/testsocket"
 )
 
 // checker answers every call with its verdict and keeps the calls it checked.
@@ -26,10 +28,7 @@ func (c *checker) Check(_ context.Context, _ string, call approval.Call, trigger
 
 func aChannel(t *testing.T, check *checker) (*Channel, string) {
 	t.Helper()
-	folder, err := os.MkdirTemp("", "permissions-")
-	if err != nil {
-		t.Fatal(err)
-	}
+	folder := testsocket.Dir(t)
 	t.Cleanup(func() { _ = os.RemoveAll(folder) })
 	socket := filepath.Join(folder, "p.sock")
 	channel, err := Listen(socket, func(ship, token string) bool { return ship == "scout" && token == "session-token" }, check)

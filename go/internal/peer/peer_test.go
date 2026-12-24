@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/testsocket"
 )
 
 // connectTo is the variable that makes this test binary a caller: it connects to the socket it names and waits until the connection ends.
@@ -27,10 +29,7 @@ func TestMain(m *testing.M) {
 // aListener is a Unix socket in a folder of its own, short enough for a socket path.
 func aListener(t *testing.T) (*net.UnixListener, string) {
 	t.Helper()
-	folder, err := os.MkdirTemp("", "peer")
-	if err != nil {
-		t.Fatal(err)
-	}
+	folder := testsocket.Dir(t)
 	t.Cleanup(func() { _ = os.RemoveAll(folder) })
 	socket := filepath.Join(folder, "test.sock")
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})

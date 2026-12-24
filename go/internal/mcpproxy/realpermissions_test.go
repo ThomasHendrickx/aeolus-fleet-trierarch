@@ -16,6 +16,8 @@ import (
 
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/approval"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/permissions"
+
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/testsocket"
 )
 
 // TestARealClaudeCodeSessionHidesThePermissionToolAndListsTheChecksRefusal uses the installed harness and a deterministic model server,
@@ -27,10 +29,7 @@ func TestARealClaudeCodeSessionHidesThePermissionToolAndListsTheChecksRefusal(t 
 	root := t.TempDir()
 	sessions := filepath.Join(root, "sessions")
 	aSession(t, sessions, scout, os.Getpid(), Access{Token: "test-session", Servers: []string{permissions.Server}})
-	channelFolder, err := os.MkdirTemp("", "permissions-")
-	if err != nil {
-		t.Fatal(err)
-	}
+	channelFolder := testsocket.Dir(t)
 	t.Cleanup(func() { _ = os.RemoveAll(channelFolder) })
 	socket := filepath.Join(channelFolder, "p.sock")
 	store := approval.Files{Guards: filepath.Join(root, "guard")}

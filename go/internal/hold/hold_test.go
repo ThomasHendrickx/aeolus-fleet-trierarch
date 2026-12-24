@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/testsocket"
 )
 
 const ship = "shp_01m6jyczpnpp5c0vxh54c966cy"
@@ -27,7 +29,7 @@ func aHold(t *testing.T, script string) aRunningHold {
 // aHoldOf runs a hold in this process with the options given, its files, folder, environment, version and stop its own.
 func aHoldOf(t *testing.T, options Options) aRunningHold {
 	t.Helper()
-	files := FilesOf(shortFolder(t), ship)
+	files := FilesOf(testsocket.Dir(t), ship)
 	stop := make(chan struct{})
 	ended := make(chan int, 1)
 	options.Files, options.Folder, options.Environment, options.Version, options.Stop = files, t.TempDir(), []string{"PATH=/usr/bin:/bin"}, "1.2.3", stop
@@ -53,17 +55,6 @@ func aHoldOf(t *testing.T, options Options) aRunningHold {
 		<-ended
 	})
 	return aRunningHold{files: files, stop: stop, ended: ended}
-}
-
-// shortFolder is a temporary folder with a path short enough for a socket in it: a test's own is too long.
-func shortFolder(t *testing.T) string {
-	t.Helper()
-	folder, err := os.MkdirTemp("", "hold")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(folder) })
-	return folder
 }
 
 func eventually(t *testing.T, what string, isIt func() bool) {

@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/testsocket"
 )
 
 // TestMain lets this test binary be the trierarch program a hold is started as, `<binary> hold ...`, and a caller of a hold's socket, `<binary> call <socket> <answer file>`.
@@ -32,7 +34,7 @@ func TestMain(m *testing.M) {
 // aHoldProcess starts a hold as the trierarch does, a process of its own running this test binary as `hold`, and waits until it answers.
 func aHoldProcess(t *testing.T, script string) (Files, *exec.Cmd) {
 	t.Helper()
-	return aHoldProcessOf(t, shortFolder(t), ship, script)
+	return aHoldProcessOf(t, testsocket.Dir(t), ship, script)
 }
 
 // aHoldProcessOf starts the ship's hold in the sessions folder; its harness finds the hold's socket in SOCKET and this test binary in CALLER.
@@ -149,7 +151,7 @@ func TestTheHoldRefusesItsOwnSession(t *testing.T) {
 }
 
 func TestTheHoldRefusesAnotherShipsSession(t *testing.T) {
-	sessions := shortFolder(t)
+	sessions := testsocket.Dir(t)
 	scout, _ := aHoldProcessOf(t, sessions, ship, `while read -r line; do :; done`)
 	answered := filepath.Join(t.TempDir(), "answer")
 
@@ -162,7 +164,7 @@ func TestTheHoldRefusesAnotherShipsSession(t *testing.T) {
 }
 
 func TestTheHoldRefusesAProcessAnotherShipsSessionForkedOnceItIsReparented(t *testing.T) {
-	sessions := shortFolder(t)
+	sessions := testsocket.Dir(t)
 	scout, _ := aHoldProcessOf(t, sessions, ship, `while read -r line; do :; done`)
 	answered := filepath.Join(t.TempDir(), "answer")
 
@@ -177,7 +179,7 @@ func TestTheHoldRefusesAProcessAnotherShipsSessionForkedOnceItIsReparented(t *te
 
 // A process that deliberately leaves its session's process session (setsid) and is reparented is answered: no refusal list tells it from the trierarch, and a container is the isolation against it (#196, #174).
 func TestTheHoldAnswersAProcessThatLeftAnotherShipsSessionByItsOwnSetsidOnceItIsReparented(t *testing.T) {
-	sessions := shortFolder(t)
+	sessions := testsocket.Dir(t)
 	scout, _ := aHoldProcessOf(t, sessions, ship, `while read -r line; do :; done`)
 	answered := filepath.Join(t.TempDir(), "answer")
 	reparented := answered + ".parent"
