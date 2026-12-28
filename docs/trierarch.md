@@ -608,9 +608,10 @@ What can go wrong:
 
 1. Each pass the cloud trierarch reads each running cloud ship. What waits is `openDeliveries` minus `inFlightDeliveries`. A delivery the crew took and did not confirm for 10 minutes waits too: its hand-over failed in the VM, and the next prompt makes the plugin's hook take it again and confirm it.
 2. Something waits and no wake is out: it sends the wake line into the session with `claude -p --cloud <session id>`, from standard input. A paused VM is restored by it.
-3. In the VM the plugin's hooks hand the messages over, one at a time, acknowledged before each enters the turn: the first when the wake's turn starts, the next when the work on the one before ended. One wake empties the inbox.
+3. In the VM the plugin's hooks hand the messages over, one at a time, acknowledged before each enters the turn: the first when the wake's turn starts, the next when the work on the one before ended. One wake empties the inbox, up to 8 messages in a row that need no tool call: Claude Code ends a turn its Stop hooks kept open that often, and what still waits is woken for when the wake's 10 minutes end.
 4. A wake stays out until nothing waits any more. While what waits drops, its 10 minutes start again. When they pass with something still waiting, a ship the fleet saw since the wake is woken again, and a ship it did not see has lost its crew.
 5. No command stops a running cloud turn: a forced message is the first one taken when the turn ends.
+6. A confirmed message whose turn died is handed once more at the session's next prompt, when the VM kept its files. Nothing wakes the session for it: the cloud trierarch sees no turn.
 
 The two lines the cloud trierarch sends into a session, with the ship's name filled in. Neither holds a secret or a message's content:
 
