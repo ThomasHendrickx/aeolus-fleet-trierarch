@@ -356,6 +356,59 @@ func TestCloudDoesNotRunAgainstACoreItsVersionDoesNotTake(t *testing.T) {
 	}
 }
 
+// Scenario 5: two processes on one state would each start a session for the same request, so the folder has one process.
+func TestASecondCloudProcessBesideARunningOneRunsNoPassAndLeavesWhatTheFirstSaysOfItself(t *testing.T) {
+	first, _, _, _ := aCloudMain(t)
+	Main(cloudSetupWords(), first)
+	at := paths.Of(first.HomeDirectory, "")
+	stop := make(chan struct{})
+	first.Stop = stop
+	first.PID = 77
+	isRunning := make(chan struct{})
+	first.NewCloudPass = func(paths.Paths, crew.File, cloud.Configuration, string) (func(ctx context.Context) error, error) {
+		return func(context.Context) error { close(isRunning); return nil }, nil
+	}
+	first.After = func(time.Duration) <-chan time.Time { return nil }
+	ended := make(chan int)
+	go func() {
+		_, code := Main([]string{"cloud"}, first)
+		ended <- code
+	}()
+	<-isRunning
+
+	second := first
+	second.PID = 78
+	second.Stop = nil
+	passes := 0
+	second.NewCloudPass = func(paths.Paths, crew.File, cloud.Configuration, string) (func(ctx context.Context) error, error) {
+		return func(context.Context) error { passes++; return nil }, nil
+	}
+	second.After = func(time.Duration) <-chan time.Time { return nil }
+	gone := make(chan struct{})
+	close(gone)
+	second.ParentGone = gone
+
+	output, code := Main([]string{"cloud"}, second)
+
+	if want := "the cloud trierarch runs already, as pid 77: one process crews its ships"; code != 1 || output != want {
+		t.Errorf("a second cloud process answered %q, %d, want %q, 1", output, code, want)
+	}
+	if passes != 0 {
+		t.Errorf("the second cloud process ran %d passes beside the first, want none", passes)
+	}
+	if running, isRead := readRunning(at.Cloud.Running); !isRead || running.PID != 77 {
+		t.Errorf("cloud/running.json says %+v, want the first process, pid 77", running)
+	}
+
+	close(stop)
+	if code := <-ended; code != 0 {
+		t.Errorf("the first cloud process ended with %d, want 0", code)
+	}
+	if _, code := Main([]string{"cloud"}, second); code != 0 || passes != 1 {
+		t.Errorf("a cloud process started once the first ended answered %d after %d passes, want 0 after its one pass", code, passes)
+	}
+}
+
 // stoppingAfter is a wait between passes that runs what each wait brings, then stops the run at the last one.
 func stoppingAfter(machine *Machine, waits ...func()) {
 	stop := make(chan struct{})
