@@ -199,6 +199,18 @@ describe('a cloud ship on a real fleet: its messages', () => {
     expect(await aTurnEnd()).toContain(REVIEW);
   });
 
+  it('keeps a message that arrives during the first task out of the turn the crew line started, and takes it when that turn ends (scenario 16)', async () => {
+    await aPrompt(crewLine(await aSecret(), 'Review PR 12'));
+    await aMessage(MERGE);
+
+    expect(await aPrompt(WAKE)).toBe('');
+    expect(await aToolCall()).toBe('');
+    expect(await states()).toEqual(['pending']);
+
+    expect(await aTurnEnd()).toContain(MERGE);
+    expect(await states()).toEqual(['acknowledged']);
+  });
+
   it('does not stop the turn for a forced message, and takes it first when the turn ends (scenario 17)', async () => {
     await anIdleCloudShip();
     await aPrompt('Go on with PR 12');
