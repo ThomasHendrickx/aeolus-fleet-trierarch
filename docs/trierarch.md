@@ -602,9 +602,9 @@ Then:
 What can go wrong:
 
 - **The session does not register within 10 minutes**: the request is given back with `the cloud session did not register within 10 minutes`, the ship's owner is told once, and the start counts as a failed start.
-- **The `claude` program refuses the start**: no session was made, and the start is asked again. The third refusal in a row gives the request back with `Claude Code cloud refused the start 3 times: <the program's last line>`. A checkout that fails three times in a row gives it back as a crew that fails does (Crashed and Restart).
+- **The `claude` program refuses the start**, ending with a failure by itself without naming a session: no session was made, and the start is asked again. A start that named its session is that session, however the program ended after. The third refusal in a row gives the request back with `Claude Code cloud refused the start 3 times: <the program's last line>`. A checkout that fails three times in a row gives it back as a crew that fails does (Crashed and Restart).
 - **The `claude` program refuses the crew line**: it goes in again on the next pass, with a new secret, until the 10 minutes end.
-- **A start or a crew line whose outcome is not known**, such as a program that did not answer or a process that ended meanwhile: it is never asked a second time. A start that named no session gets no crew line and no second session. The trierarch reads the ship: crewed by itself, it goes on, with the session of the ship's report where it knows none; not crewed when the 10 minutes end, it gives the request back.
+- **A start or a crew line whose outcome is not known**, such as a program that did not answer, a start a signal ended before it named a session, or a process that ended meanwhile: it is never asked a second time. A start that named no session gets no crew line and no second session. The trierarch reads the ship: crewed by itself, it goes on, with the session of the ship's report where it knows none; not crewed when the 10 minutes end, it gives the request back.
 
 ### A message for a cloud ship
 
