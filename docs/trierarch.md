@@ -649,7 +649,7 @@ One plain message per event to the ship's owner, argo as fallback, sent once per
 A person makes it once on claude.ai; no command does.
 
 - Its setup script installs the aeolus-fleet plugin (plugin README, "Cloud sessions").
-- Its network access allows the fleet's host, beside what the work needs: the host is among its allowed domains. The access a new environment has does not allow it, and the proxy answers the fleet's calls with 403.
+- Its network access allows the fleet's host, beside what the work needs. With the default access the proxy answers the fleet's calls with 403; with full access the fleet answers.
 - The GitHub connection of that claude.ai login reaches every repository the cloud trierarch offers.
 - No secret of the fleet goes into its variables: every session of the environment reads them.
 
@@ -674,8 +674,8 @@ Those runs showed:
 2. It says a session was created also when the environment's setup script then fails.
 3. `claude -p --cloud <session id>` puts a message into a session, also one whose VM stopped after idle minutes: the VM starts again with its files, and its processes are gone. Its answer means the message is queued, not read.
 4. A start names its cloud environment in its settings; `--environment` refuses the id of one.
-5. With the plugin installed in a session, its `SessionStart` and `UserPromptSubmit` hooks run there.
-6. The VM reaches the fleet's host once the environment's network access allows it.
+5. A setup script with the plugin README's two lines installs the plugin: its skills are there from the first message, and its `SessionStart` and `UserPromptSubmit` hooks run. One run left the plugin out without an error, for a cause not found.
+6. The VM reaches the fleet's host with full network access, and not with the default access.
 7. A tool that asks a permission stops the session until a person answers.
 8. No command lists sessions, reads a session's state or ends one.
 9. A session's model can be set, at the start and in the session.
@@ -685,10 +685,11 @@ These are assumed:
 1. `claude -p --cloud <session id>` takes its message from standard input, as Anthropic documents.
 2. The start names its session as `session_...` or `cse_...`, alone or in the address of its page, and that is the id `claude -p --cloud` takes.
 3. `CLAUDE_CODE_REMOTE_SESSION_ID` in the VM names the same session, as `cse_...` for the page's `session_...`: it is what the ship's report states.
-4. The environment's setup script installs the plugin so that its hooks run from the session's first message, and they run on a message sent with `claude -p --cloud`, with its text.
+4. The plugin's `UserPromptSubmit` hook runs on a message sent with `claude -p --cloud`, with its text.
 5. A ship registers, reports and receives from the VM as it does from a computer.
-6. A replaced VM keeps the conversation and loses the identity file.
-7. A start whose setup script is not cached registers within 10 minutes.
+6. A limited network access with the fleet's host among its allowed domains reaches the fleet.
+7. A replaced VM keeps the conversation and loses the identity file.
+8. A start whose setup script is not cached registers within 10 minutes.
 
 The harness offers no `model` option.
 

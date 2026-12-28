@@ -26,9 +26,15 @@ What the cloud environment must hold, made once on claude.ai:
    claude plugin install aeolus-fleet@aeolus-fleet --scope user
    ```
 
-   That the setup script leaves the plugin installed is not proven yet: check it in a new session. The same two commands run by hand inside a session do install it: its skills load at the next message and its hooks run.
+   A setup script with these two lines installed the plugin in a real cloud environment: its skills were there from the first message and its SessionStart hook ran. One earlier run left the plugin out without an error, for a cause not found. A third line makes the script fail when that happens, and a failing script stops the new session with a clear error; this line is not proven as part of a setup script yet:
 
-2. Network access that allows the fleet's host, beside what the work needs. With the default access, Anthropic's proxy answers calls to it with 403.
+   ```sh
+   claude plugin list | grep -q 'aeolus-fleet@aeolus-fleet' || exit 1
+   ```
+
+   After such a failure, start a new session: a message to the failed one starts it without the plugin. The same two commands run by hand inside a session install the plugin too: its skills load at the next message and its hooks run.
+
+2. Network access that allows the fleet's host, beside what the work needs. With the default access, Anthropic's proxy answers calls to it with 403; with full access the fleet answers. That a limited access with the fleet's host among its allowed domains reaches the fleet is not proven yet.
 3. The GitHub connection of that claude.ai login, reaching every repository its ships work in.
 4. No secret of the fleet in its variables: every session of the environment can read them.
 5. `ENABLE_CLAUDEAI_MCP_SERVERS=false` in its variables, to keep the account's connectors out of the ships' sessions. That this keeps them out of a cloud session is not proven yet.
