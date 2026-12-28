@@ -142,10 +142,20 @@ type Entry struct {
 	NotApplied int `json:"notApplied,omitempty"`
 }
 
-// Wake is a wake line sent into a session: when, and how many deliveries waited then.
+// Wake is a wake line sent into a session: when it went, how many deliveries wait since, and when that number last dropped.
+// Its window counts from the drop, and a ship is seen since its wake when the fleet saw it after the line went.
 type Wake struct {
-	At      string `json:"at"`
-	Waiting int    `json:"waiting"`
+	At        string `json:"at"`
+	Waiting   int    `json:"waiting"`
+	DroppedAt string `json:"droppedAt,omitempty"`
+}
+
+// windowFrom is when the wake's window started: when what waits last dropped, or else when its line went.
+func (w Wake) windowFrom() string {
+	if w.DroppedAt != "" {
+		return w.DroppedAt
+	}
+	return w.At
 }
 
 // StateFile is the state's file, readable by its user only and written whole.

@@ -544,8 +544,9 @@ func withSessionOf(entry Entry, ship fleet.CloudShip) Entry {
 
 // watch looks after a running ship: it wakes its session once when a message waits, and finds a crew that was lost. What waits
 // is what is open and not held by the crew. A wake stays out until what waits drops, which restarts its window, as the plugin's
-// hooks then take one message after the other; when the window ends, a ship the fleet saw since the wake is woken again, and
-// one it did not see has lost its crew. A ship released elsewhere is crewed again, and one another crew holds is left alone.
+// hooks then take one message after the other; when the window ends, a ship the fleet saw since the wake line went is woken
+// again, so also one that took a message and left others waiting, and one it did not see has lost its crew. A ship released
+// elsewhere is crewed again, and one another crew holds is left alone.
 func (p *Pass) watch(ctx context.Context, state State, entry Entry, request reconciler.Request) (State, error) {
 	ship, err := p.shipOf(entry.ShipID)
 	if err != nil {
@@ -568,9 +569,9 @@ func (p *Pass) watch(ctx context.Context, state State, entry Entry, request reco
 	case waiting <= 0:
 		entry.Wake = nil
 	case waiting < entry.Wake.Waiting:
-		entry.Wake = &Wake{At: p.stamp(), Waiting: waiting}
-	case p.since(entry.Wake.At) < p.wakeWindow():
-		entry.Wake = &Wake{At: entry.Wake.At, Waiting: waiting}
+		entry.Wake = &Wake{At: entry.Wake.At, Waiting: waiting, DroppedAt: p.stamp()}
+	case p.since(entry.Wake.windowFrom()) < p.wakeWindow():
+		entry.Wake = &Wake{At: entry.Wake.At, Waiting: waiting, DroppedAt: entry.Wake.DroppedAt}
 	case p.since(entry.Wake.At) > p.Now().Sub(ship.LastSeenAt):
 		return p.wake(ctx, state, entry, waiting)
 	default:
