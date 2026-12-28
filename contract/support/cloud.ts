@@ -56,12 +56,12 @@ export function gitHubRepositoryOf(machine: Machine): string {
 /**
  * Sets the machine up with the setup line of a cloud trierarch, for the fleet's trierarch ship unless another is given, then
  * sends it the trusted list from the trierarch plugin's ship and waits until it offers the repository. The repository on
- * GitHub has its default branch and one more.
+ * GitHub has its default branch and one more. With `maxShips`, it holds at most so many ships.
  */
-export async function aCloudTrierarch(at: { fleet: Fleet; machine: Machine; as?: TrierarchShip }): Promise<void> {
+export async function aCloudTrierarch(at: { fleet: Fleet; machine: Machine; as?: TrierarchShip; maxShips?: number }): Promise<void> {
   const { fleet, machine } = at;
   const trierarch = at.as ?? fleet.trierarchShip;
-  const setupLine = ['init', '--cloud', '--fleet-url', fleet.url, '--ship-id', trierarch.shipId, '--secret-stdin', '--plugin-ship-id', fleet.pluginShip, '--yes'];
+  const setupLine = ['init', '--cloud', '--fleet-url', fleet.url, '--ship-id', trierarch.shipId, '--secret-stdin', '--plugin-ship-id', fleet.pluginShip, ...(at.maxShips === undefined ? [] : ['--max-ships', String(at.maxShips)]), '--yes'];
   const ran = await machine.trierarch(setupLine, { input: trierarch.secret });
   if (ran.status !== 0) {
     throw new Error(`aeolus-trierarch init --cloud failed: ${ran.stdout}${ran.stderr}`);
@@ -108,15 +108,20 @@ function settingsOf(crew: CloudCrew) {
   };
 }
 
+/** Requests a crew for the ship on the trusted repository and assigns it to no trierarch, which is placement's to do: the settings version. */
+export async function requestCrewInTheCloud(fleet: Fleet, crew: Omit<CloudCrew, 'trierarchShipId'>): Promise<number> {
+  return unwrap(await fleet.useCases.requestCrew(fleet.argo, { shipId: crew.shipId, settings: settingsOf(crew) })).settingsVersion;
+}
+
 /** Requests a crew for the ship on the trusted repository and assigns it to the cloud trierarch: the fleet's trierarch ship unless the crew names another. */
 export async function crewInTheCloud(fleet: Fleet, crew: CloudCrew): Promise<void> {
-  const { settingsVersion } = unwrap(await fleet.useCases.requestCrew(fleet.argo, { shipId: crew.shipId, settings: settingsOf(crew) }));
+  const settingsVersion = await requestCrewInTheCloud(fleet, crew);
   unwrap(await fleet.useCases.assignCrew(fleet.argo, { shipId: crew.shipId, trierarchShipId: crew.trierarchShipId ?? fleet.trierarchShip.shipId, settingsVersion }));
 }
 
 /** Writes the ship's crew request again: a new settings version, its assignment kept. */
 export async function writeTheCloudRequestAgain(fleet: Fleet, crew: CloudCrew): Promise<void> {
-  unwrap(await fleet.useCases.requestCrew(fleet.argo, { shipId: crew.shipId, settings: settingsOf(crew) }));
+  await requestCrewInTheCloud(fleet, crew);
 }
 
 const sessionSchema = z.object({ id: z.string(), repository: z.string(), branch: z.string(), environment: z.string().optional() });
