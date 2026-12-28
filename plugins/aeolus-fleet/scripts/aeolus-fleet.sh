@@ -5,9 +5,13 @@
 # the token never reaches the model or its transcript. Prints what the fleet
 # answers, as JSON, never the crew token.
 #
-#   aeolus-fleet.sh register <fleetUrl> <shipId> <secret> <location> [<squadronId>]
+#   aeolus-fleet.sh register [--wake-by trierarch] <fleetUrl> <shipId> <secret|-> <location> [<squadronId>]
 #       location: DEVICE, CLOUD, SERVER or OTHER:<a few words>; the harness is
-#       the one aeolus_stated_harness tells, none when it cannot (aeolus-fleet#1408)
+#       the one aeolus_stated_harness tells, none when it cannot (aeolus-fleet#1408).
+#       With - the secret comes on stdin, so no command line holds it. With
+#       --wake-by trierarch, a cloud session's crew line from a trierarch: the
+#       trierarch wakes the session, a folder whose lease ended is crewed
+#       again, and one that crews the ship already goes on as it is
 #   aeolus-fleet.sh receive|send|ask|report|inbox|setStatement [<json input>|-]   - reads the input from stdin
 #   aeolus-fleet.sh ack|pong <deliveryId>
 #   aeolus-fleet.sh delivery <deliveryId>   - a delivery the crew acknowledged, read again whole (#342)
@@ -220,9 +224,29 @@ fetch_media() {
   input="{\"messageId\":\"$(aeolus_json_escape "$1")\",\"mediaId\":\"$(aeolus_json_escape "$2")\"}"
 }
 
+# Forgets the ship of a folder whose lease ended, as after its trierarch asked
+# a new crew for a lost one. Exits 6 when the fleet does not say whether the
+# lease holds, so a crew is never given up for a fleet that is away.
+forget_ended_lease() {
+  local answer
+  aeolus_identity_read "$identity" >/dev/null || return 0
+  answer="$("${BASH_SOURCE[0]}" whoami)"
+  case $? in
+    0|3) ;;
+    *) echo "$answer"; exit 6 ;;
+  esac
+}
+
 register() {
+  local wake_by=''
+  if [ "${1:-}" = --wake-by ]; then
+    [ "${2:-}" = trierarch ] || usage
+    wake_by=trierarch
+    shift 2
+  fi
   [ "$#" -eq 4 ] || [ "$#" -eq 5 ] || usage
   local ship_id="$2" secret="$3" location squadron="${5:-}" token name crewed stated harness=
+  [ "$secret" != - ] || IFS= read -r secret || true
   fleet_url="${1%/}"
   case "$4" in
     DEVICE|CLOUD|SERVER) location="{\"kind\":\"$4\"}" ;;
@@ -236,7 +260,12 @@ register() {
   AEOLUS_HARNESS="$(aeolus_register_harness)"
   export AEOLUS_HARNESS
   identity="$(aeolus_identity_file)" || exit 2
+  [ -z "$wake_by" ] || forget_ended_lease
   if crewed="$(aeolus_identity_read "$identity")"; then
+    if [ -n "$wake_by" ] && [ "$(aeolus_identity_field "$crewed" shipId)" = "$ship_id" ]; then
+      echo "aeolus: this folder already crews $(aeolus_identity_field "$crewed" shipName) (${ship_id}): go on, there is nothing to register"
+      return 0
+    fi
     echo "aeolus: this folder already crews $(aeolus_identity_field "$crewed" shipName) ($(aeolus_identity_field "$crewed" shipId)); one folder crews one ship, and deregistering frees it"
     exit 4
   fi
@@ -250,7 +279,9 @@ register() {
   [ "$status" = 200 ] && name="$(aeolus_json_string "$body" name)"
   [ -n "$name" ] || name="$ship_id"
   # printf is a builtin: the token reaches the identity script on stdin, on no command line (#822).
-  printf '%s\n' "$token" | "$(dirname "$0")/aeolus-identity.sh" write "$fleet_url" "$ship_id" "$name" ${squadron:+"$squadron"} >/dev/null || exit 1
+  printf '%s\n' "$token" | "$(dirname "$0")/aeolus-identity.sh" write ${wake_by:+--wake-by "$wake_by"} "$fleet_url" "$ship_id" "$name" ${squadron:+"$squadron"} >/dev/null || exit 1
+  # A session registers inside a turn: no prompt that reaches it before that turn ends starts one.
+  [ -z "$wake_by" ] || aeolus_mark_turn busy
   echo "aeolus: this folder now crews ${name} (${ship_id})"
 }
 

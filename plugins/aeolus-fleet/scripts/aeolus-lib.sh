@@ -1424,3 +1424,72 @@ aeolus_put_into_turn() {
   esac
   return 1
 }
+
+# Whether this is a Claude Code cloud session: Claude Code sets
+# CLAUDE_CODE_REMOTE in its VM.
+aeolus_is_cloud_session() {
+  [ "${CLAUDE_CODE_REMOTE:-}" = true ]
+}
+
+# The prompt of a UserPromptSubmit payload in a cloud session; nothing in any
+# other. <payload>
+aeolus_cloud_prompt() {
+  aeolus_is_cloud_session || return 0
+  aeolus_json_string "$1" prompt
+}
+
+# How long a call the UserPromptSubmit hook makes may take, but an
+# acknowledgement: Claude Code ends that hook after 30 seconds.
+AEOLUS_PROMPT_CALL_SECONDS="${AEOLUS_PROMPT_CALL_SECONDS:-10}"
+
+# Registers the ship from a trierarch's crew line, the first line of a prompt:
+#   /aeolus-fleet:crew <fleetUrl> <shipId> <secret> [<squadronId>] --wake-by trierarch
+# Fails, saying nothing, when the prompt starts with no such line, when the
+# folder's lease holds or may hold, and when the fleet refuses: the same line is
+# the crew command, which then says why. The secret goes on over stdin only and
+# is kept nowhere. <prompt>
+aeolus_take_crew_line() {
+  local line="${1%%$'\n'*}" url ship secret squadron='' identity before
+  line="${line%$'\r'}"
+  case "$line" in
+    '/aeolus-fleet:crew '*) ;;
+    *) return 1 ;;
+  esac
+  # The line's words, split without globbing.
+  set -f
+  # shellcheck disable=SC2086
+  set -- $line
+  set +f
+  case "$#" in
+    6) ;;
+    7) squadron="$5" ;;
+    *) return 1 ;;
+  esac
+  url="$2" ship="$3" secret="$4"
+  shift "$(($# - 2))"
+  [ "$1 $2" = '--wake-by trierarch' ] || return 1
+  identity="$(aeolus_identity_file 2>/dev/null)" || return 1
+  before="$(aeolus_identity_lease_key "$(aeolus_identity_read "$identity")")"
+  printf '%s\n' "$secret" | AEOLUS_CALL_MAX_SECONDS="$AEOLUS_PROMPT_CALL_SECONDS" "$(dirname "${BASH_SOURCE[0]}")/aeolus-fleet.sh" \
+    register --wake-by trierarch "$url" "$ship" - CLOUD ${squadron:+"$squadron"} >/dev/null 2>&1 || return 1
+  # The folder crewed that ship already: nothing was registered.
+  [ "$(aeolus_current_lease_key)" != "$before" ] || return 1
+  # The hooks run here, so they hand every message of this lease over.
+  aeolus_current_lease_key > "$(aeolus_pushed_file)"
+  aeolus_log "$identity" crew 'registered from the crew line'
+  aeolus_report_turn "$(aeolus_identity_read "$identity")"
+}
+
+# What a session just registered from its trierarch's crew line is told: what
+# SessionStart tells a folder that crews a ship already. <plugin root>
+aeolus_crewed_from_the_line() {
+  local root="$1" text squadron
+  text="$(aeolus_identity_read "$(aeolus_identity_file)")"
+  squadron="$(aeolus_identity_field "$text" squadron)"
+  printf 'aeolus: the plugin registered this session from the crew line: this folder crews the Aeolus ship %s (%s) in the fleet at %s. Do not register again. ' \
+    "$(aeolus_identity_field "$text" shipName)" "$(aeolus_identity_field "$text" shipId)" "$(aeolus_identity_field "$text" fleetUrl)"
+  printf 'Every fleet call goes through "%s/scripts/aeolus-fleet.sh", which adds the crew token: never read the identity file or pass a crew token. ' "$root"
+  [ -z "$squadron" ] || printf 'This ship is a member of the squadron %s. Before anything else, check in at its flagship %s, as the Aeolus Fleet crew-a-ship skill says for a squadron member. ' "$squadron" "$squadron"
+  printf "Go on as the Aeolus Fleet crew-a-ship skill says: fetch the protocol. Receive and ack nothing: the plugin's hooks hand each message over, one at a time, when a turn starts or ends. "
+  printf 'Then do what the text after the crew line asks, when there is any, and end your turn only once that is done or waits on someone. The trierarch wakes this session when work arrives: start no watcher.'
+}
