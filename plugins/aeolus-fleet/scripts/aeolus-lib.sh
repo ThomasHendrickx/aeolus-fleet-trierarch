@@ -916,7 +916,8 @@ aeolus_store_mark() {
 # Keeps the delivery a push receive answered, as received: <the answer as
 # JSON>. The store is keyed by the delivery id, so the same delivery received
 # again is one entry, as it was. Prints its id; fails for an answer that holds
-# none.
+# none, and with AEOLUS_RELAYED for one the plugin took itself.
+AEOLUS_RELAYED=3
 aeolus_store_put() {
   local delivery dir id number
   delivery="$(aeolus_json_value "$1" deliveries first)"
@@ -937,7 +938,7 @@ aeolus_store_put() {
       *application/vnd.aeolus.question+json*|*application/vnd.aeolus.answer+json*|*application/vnd.aeolus.question-withdrawal+json*)
         "$(dirname "${BASH_SOURCE[0]}")/aeolus-ask.sh" intercept "$id" >/dev/null 2>&1
         case "$?" in
-          0) return 1 ;;
+          0) return "$AEOLUS_RELAYED" ;;
           4) aeolus_store_drop "$id"; return 1 ;;
         esac
         ;;
@@ -1507,18 +1508,18 @@ aeolus_crewed_from_the_line() {
 }
 
 # Whether the folder's ship is a cloud ship of a trierarch on another computer:
-# the trierarch wakes it, and with no socket of its own to call over, the
-# folder holds its crew token and its hooks take its messages.
+# a Claude Code cloud session the trierarch wakes, and with no socket of its own
+# to call over: the folder holds its crew token and its hooks take its messages.
 # <identity text>
 aeolus_is_cloud_ship() {
-  aeolus_woken_by_trierarch "$1" && [ -z "$(aeolus_identity_field "$1" socket)" ]
+  aeolus_is_cloud_session && aeolus_woken_by_trierarch "$1" && [ -z "$(aeolus_identity_field "$1" socket)" ] && [ "$(aeolus_harness)" = claude-code ]
 }
 
 # What the reports of a cloud ship say of its session, as members of their
 # details: the id the trierarch sends its text to. Nothing for any other ship,
 # or when Claude Code names no id. <identity text>
 aeolus_cloud_session_details() {
-  aeolus_is_cloud_session && aeolus_is_cloud_ship "$1" || return 0
+  aeolus_is_cloud_ship "$1" || return 0
   [ -z "${CLAUDE_CODE_REMOTE_SESSION_ID:-}" ] || printf '"cloudSession":{"id":"%s"}' "$(aeolus_json_escape "$CLAUDE_CODE_REMOTE_SESSION_ID")"
 }
 
@@ -1562,4 +1563,53 @@ aeolus_report_cloud_session() {
   AEOLUS_CALL_MAX_SECONDS="${AEOLUS_CONFIRM_SECONDS:-3}" AEOLUS_BUSY_WAITS='' \
     "$(dirname "${BASH_SOURCE[0]}")/aeolus-fleet.sh" report '{"state":"working","note":"crewed on Claude Code cloud"}' >/dev/null 2>&1
   return 0
+}
+
+# How many times in a row the Stop hook kept the turn of a cloud ship open with
+# a message, since its prompt or its last tool call.
+aeolus_kept_open_file() {
+  local file
+  file="$(aeolus_turn_file)" || return 1
+  printf '%s.keptOpen' "$file"
+}
+
+# Whether the Stop hook may keep the turn open once more: past
+# CLAUDE_CODE_STOP_HOOK_BLOCK_CAP times in a row (8 unless set, 0 for no cap)
+# Claude Code ends the turn all the same, so a message acknowledged then would
+# reach no turn. It waits for the next wake instead.
+aeolus_may_keep_open() {
+  local kept cap="${CLAUDE_CODE_STOP_HOOK_BLOCK_CAP:-8}"
+  [ "$cap" != 0 ] || return 0
+  kept="$(cat "$(aeolus_kept_open_file)" 2>/dev/null)"
+  [ "${kept:-0}" -lt "$cap" ]
+}
+
+# Counts a turn kept open once more.
+aeolus_count_kept_open() {
+  local file kept
+  file="$(aeolus_kept_open_file)" || return 0
+  kept="$(cat "$file" 2>/dev/null)"
+  printf '%s\n' "$((${kept:-0} + 1))" > "$file"
+}
+
+# The most deliveries a cloud ship's hook gives up in a row, dropped or taken by
+# the plugin itself, before it leaves the rest to the next wake.
+AEOLUS_GONE_IN_A_ROW_MAX=10
+
+# Takes the next message of a cloud ship into the turn that starts, or that
+# would end: the hand-over a trierarch makes on its own computer
+# (aeolus-push.sh), then the acknowledgement, then the text. A message the fleet
+# no longer lets the session take is followed by the next. <identity file>
+# <shipName> <plugin root>; prints the text, ending with an x; fails when
+# nothing goes in.
+aeolus_take_message() {
+  local gone
+  for ((gone = 0; gone < AEOLUS_GONE_IN_A_ROW_MAX; gone++)); do
+    "$(dirname "${BASH_SOURCE[0]}")/aeolus-push.sh" take >/dev/null 2>&1 || return 1
+    aeolus_put_into_turn "$1" "$2" "$3" '' && return 0
+    aeolus_put_once_more "$1" "$2" "$3" '' && return 0
+    # Still held: the fleet did not take the acknowledgement, and it is tried at the next turn start or end.
+    ! aeolus_store_first onceMore received handed >/dev/null || return 1
+  done
+  return 1
 }

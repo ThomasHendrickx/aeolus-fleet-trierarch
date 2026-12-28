@@ -11,6 +11,9 @@
 # confirmed here (#756): acknowledged first, then the turn is kept open with it,
 # asking for the watcher too when none runs. Under a trierarch too, for a line
 # that landed mid-turn.
+# A cloud ship's trierarch only wakes the session: here the hook takes the next
+# message itself, once what the turn took is handled, and keeps the turn open
+# with it, so one wake is enough for every message that waits.
 # Marks the turn idle whenever it lets the turn end, so the watcher wakes the
 # session only then, and ends what the turn took as handled. In a folder a trierarch crews (wakeBy=trierarch), that is
 # all it does: the trierarch wakes the session. Silent when the folder crews no
@@ -45,6 +48,20 @@ ship_name="$(aeolus_identity_field "$identity_text" shipName)"
 if [ "${AEOLUS_HARNESS:-}" = cursor ]; then
   [ "$(aeolus_json_string "$payload" final_status)" = completed ] || exit 0
   aeolus_put_into_turn "$identity" "$ship_name" "$root" '' >/dev/null || true
+  let_end
+  exit 0
+fi
+
+if aeolus_is_cloud_ship "$identity_text"; then
+  aeolus_send_owed "$identity"
+  aeolus_store_end_turn "$identity"
+  if aeolus_may_keep_open && text="$(aeolus_take_message "$identity" "$ship_name" "$root")"; then
+    aeolus_count_kept_open
+    printf '{"decision":"block","reason":"%s"}\n' "$(aeolus_json_escape "${text%x}")"
+    exit 0
+  fi
+  # Released: the plugin forgot the ship.
+  [ -f "$identity" ] || exit 0
   let_end
   exit 0
 fi

@@ -20,6 +20,7 @@ identity="$(aeolus_identity_file 2>/dev/null)" || exit 0
 identity_text="$(aeolus_identity_read "$identity")" || exit 0
 aeolus_report_cloud_session
 [ -z "$(aeolus_json_string "$payload" agent_id)" ] || exit 0
+! aeolus_is_cloud_ship "$identity_text" || rm -f "$(aeolus_kept_open_file)"
 
 root="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 denied='aeolus: this tool call did not run: a message came in first. Read it, then go on, and make the call again if you still need it.'

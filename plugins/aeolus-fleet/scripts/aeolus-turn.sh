@@ -15,7 +15,9 @@
 #
 # In a Claude Code cloud session the prompt may be the crew line of a trierarch
 # on another computer: the hook registers the ship from it, before the model
-# sees the prompt.
+# sees the prompt. The hook of a cloud ship then takes its messages itself, one at
+# a time: a prompt that starts a turn takes the next that waits, one that reaches
+# a session at work takes nothing.
 set -uo pipefail
 . "$(dirname "$0")/aeolus-lib.sh"
 
@@ -28,6 +30,8 @@ if aeolus_take_crew_line "$(aeolus_cloud_prompt "$payload")"; then
 fi
 identity="$(aeolus_identity_file 2>/dev/null)" || exit 0
 identity_text="$(aeolus_identity_read "$identity")" || exit 0
+was_busy=0
+[ "$(cut -d ' ' -f 1 "$(aeolus_turn_file)" 2>/dev/null)" != busy ] || was_busy=1
 if aeolus_reports_here "$identity_text"; then
   aeolus_store_drop_older_leases
   aeolus_send_owed "$identity"
@@ -39,6 +43,18 @@ aeolus_log "$identity" turn 'busy: a prompt was submitted'
 aeolus_report_turn "$identity_text"
 
 ship_name="$(aeolus_identity_field "$identity_text" shipName)"
+if aeolus_is_cloud_ship "$identity_text"; then
+  [ "$was_busy" = 0 ] || exit 0
+  rm -f "$(aeolus_kept_open_file)"
+  export AEOLUS_CALL_MAX_SECONDS="$AEOLUS_PROMPT_CALL_SECONDS"
+  if ! text="$(aeolus_take_message "$identity" "$ship_name" "$root")"; then
+    # Released: the plugin forgot the ship, and its turn marker with it.
+    [ -f "$identity" ] || rm -f "$(aeolus_turn_file)"
+    exit 0
+  fi
+  aeolus_hook_context UserPromptSubmit "${text%x}"
+  exit 0
+fi
 text="$(aeolus_put_into_turn "$identity" "$ship_name" "$root" '')" \
   || { aeolus_reports_here "$identity_text" && text="$(aeolus_put_once_more "$identity" "$ship_name" "$root" '')"; } \
   || exit 0
