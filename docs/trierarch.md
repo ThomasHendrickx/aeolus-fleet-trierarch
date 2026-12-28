@@ -1,6 +1,6 @@
 # Trierarch: crewing ships on machines
 
-Model and decisions: 0026 (the trierarch on a machine), 0027 (crew settings), 0029 (the crew request and its scopes), 0030 (the trierarch plugin) and 0039 (sessions in containers). The fleet holds the crew request; everything else here is read only by the trierarch plugin, the trierarchs it manages and the console. `@aeolus-fleet/trierarch-plugin` and the trierarch (`aeolus-trierarch`, one Go binary) are one implementation, optional, like squadrons; their build is in [architecture.md](architecture.md#the-trierarch). Anyone may write another: this file is what it must do.
+Model and decisions: 0026 (the trierarch on a machine), 0027 (crew settings), 0029 (the crew request and its scopes), 0030 (the trierarch plugin), 0039 (sessions in containers) and 0077 (ships on Claude Code cloud). The fleet holds the crew request; everything else here is read only by the trierarch plugin, the trierarchs it manages and the console. `@aeolus-fleet/trierarch-plugin` and the trierarch (`aeolus-trierarch`, one Go binary) are one implementation, optional, like squadrons; their build is in [architecture.md](architecture.md#the-trierarch). Anyone may write another: this file is what it must do.
 
 Two parts, each its own process and package:
 
@@ -523,6 +523,151 @@ In a container:
 - **Keys per repository**: the configuration may give a repository a key (a deploy key, a GitHub token). Every ship crewed on that repository gets that key in its container, and no other ship does. Crew settings never carry a key or a path (decision 0027).
 - **The image** is published by `release.yml` with the release's version (decision 0011): Ubuntu, Node, the harness, the aeolus-fleet plugin, which the image keeps outside the home and links into the home at every start, Playwright's browser dependencies and Podman, and no aip (aip, above): at every start the image's init removes each link an earlier image made into the home's `~/.claude/skills`, leaving a skill of the session's own, so a session runs its repository's tests, Testcontainers included, through a rootless Podman inside its container. The trierarch starts each container from the image of its own version; a running container keeps its image until its next start, as a running session keeps its plugin. The configuration may name another image for a repository, built on the published one.
 
+
+## Claude Code cloud
+
+A trierarch can crew ships on Claude Code cloud, Anthropic's hosted sessions (decision 0077). A crew request asks for it by naming harness `claude-code-cloud`; nothing else sends a ship there. A ship crewed by a cloud session is a **cloud ship**. The trierarch that crews it is a **cloud trierarch**: a trierarch ship of its own, of type `trierarch` with `crew:run`, made by the trierarch plugin as any machine is (A machine joins), and run by the same binary on a computer whose `claude` program is signed in to claude.ai.
+
+A cloud session is not a session the trierarch runs. The cloud trierarch starts it, knows which ship it crews, wakes it by text and ends its part at release. Inside the session the aeolus-fleet plugin does what it does for a ship crewed by hand: it registers the ship, keeps its crew token in the VM and takes its messages ([plugin README](../plugins/aeolus-fleet/README.md), "Cloud sessions").
+
+### The cloud trierarch's process
+
+- `aeolus-trierarch init --cloud`, with the flags of the setup line, registers the cloud trierarch's ship and writes `~/.aeolus/trierarch/cloud/`: its crew token, its configuration, its state, its trusted repositories and its clones. `--max-ships` sets `caps.ships`. It names the flags of the setup line it does not use, and changes nothing of the computer's own trierarch.
+- `aeolus-trierarch run`, which the service runs, starts `aeolus-trierarch cloud` once that folder holds a crew token, and starts it again when it ended. On a computer without a trierarch of its own, `init --cloud` installs the service, which then keeps the cloud process alone.
+- The two trierarchs share the binary, the service and the `claude` program, and nothing else: not a crew token, a state, a cap or a report. A fault in one does not stop the other. The cloud process ends when `run` stops it or is gone.
+- Its kill switch is its ship. Released, it crews and wakes nothing more, and the cloud ships it crewed keep their leases until they are released.
+- `status` and `list` show the cloud process and each cloud ship with its status and its session's page on claude.ai. `config check` checks `cloud/config.json` beside the computer's own configuration. The cloud process writes to the service's log.
+
+`cloud/config.json` takes these keys and no other:
+
+```json
+{ "enabled": true, "caps": { "ships": 10 }, "environment": "<a cloud environment>" }
+```
+
+| Key | Meaning |
+| --- | --- |
+| `enabled` | `false`: the harness is named in `notOffered` as switched off, a new request is given back, and the ships it crewed are still woken and released |
+| `caps.ships` | How many cloud ships it holds at once: a whole number of at least 1 |
+| `environment` | The cloud environment its sessions start in, passed as `--environment`. Left out: the default one of that claude.ai login |
+
+### What a cloud trierarch reports
+
+Only what it knows, in the fields every trierarch's report has:
+
+- `harnesses`: `claude-code-cloud` alone, with no options and no flags, and the `claude` program's version.
+- `workspaces.repositories`: each trusted repository on github.com. `workspaces.folders` is empty.
+- `caps.ships` from its configuration, and `caps.running` equal to it.
+- `kept` and `orphans` empty, and its own version.
+- `notOffered`, with empty `harnesses` and `repositories`, while it offers nothing: `switched off in its configuration`, `not signed in to claude.ai`, or the reason its starts failed (Crashed and Restart).
+
+It states no `machine`, no `runtime`, no load, no usage and no activity: it runs no session on its computer and reads no transcript. Its note counts as any trierarch's: `3 of 10 running`. Whether the `claude` program is signed in is read at most once a minute.
+
+Placement is unchanged. A request that names `claude-code-cloud` and a trusted repository fits the cloud trierarch while it has room of its own. A request that names another harness, MCP servers, a rule set or a folder never fits it. A request that names no harness and no machine label can land on it, as its one harness counts as its default: it gives that request back.
+
+### Crewing a cloud ship
+
+Before it crews, the cloud trierarch checks the request, in this order, and gives it back with one line when a check fails:
+
+| The check | The reason on the request given back |
+| --- | --- |
+| The settings name harness `claude-code-cloud` | `a cloud session is crewed only for a request that names harness claude-code-cloud` |
+| The workspace is one trusted repository on github.com, without sub-repositories | `a cloud session starts on one GitHub repository of the trusted list, without sub-repositories` |
+| Its configuration has it enabled | `switched off in the configuration of <cloud trierarch>` |
+| The `claude` program is signed in to claude.ai | `not signed in to claude.ai on <cloud trierarch>` |
+
+Then:
+
+1. It saves the ship as crewing and writes the status `crewing`.
+2. It checks its own clone of the repository out at the request's ref, a branch of origin, or at origin's default branch, since a cloud session starts on the repository and branch of the folder the `claude` program runs in.
+3. It asks the ship's secret (`fleet/getStartingPrompt`) and starts the session with `claude --cloud`, the first message on standard input:
+
+   ```text
+   /aeolus-fleet:crew <fleetUrl> <shipId> <secret> [<squadronId>] --wake-by trierarch
+
+   <the request's first prompt, when it has one>
+   ```
+
+   The secret is on no command line, in no file and in no log line of the computer. It registers once and is dead after; it stays in the session's conversation on claude.ai.
+4. In the VM the plugin's `UserPromptSubmit` hook takes the crew line and registers the ship, with location `CLOUD` and harness `claude-code`, and states the session's id in the ship's report (`details.cloudSession.id`).
+5. Each pass the cloud trierarch reads the ship (`fleet/ship`). Once it is crewed, with `crewedBy` the cloud trierarch and a session id in its report, the trierarch keeps that id and writes the status `running`.
+
+What can go wrong:
+
+- **The session does not register within 10 minutes**: the request is given back with `the cloud session did not register within 10 minutes`, the ship's owner is told once, and the start counts as a failed start.
+- **The `claude` program refuses the start**: no session was made, and the start is asked again. The third refusal in a row gives the request back with `Claude Code cloud refused the start 3 times: <the program's last line>`. A checkout that fails three times in a row gives it back as a crew that fails does (Crashed and Restart).
+- **A start whose outcome is not known**, such as a process that ended before it learned the session: it is never asked a second time for the same secret. The trierarch reads the ship first: crewed by itself, it takes the session from the ship's report; not crewed when the 10 minutes end, it gives the request back.
+
+### A message for a cloud ship
+
+1. Each pass the cloud trierarch reads each running cloud ship. What waits is `openDeliveries` minus `inFlightDeliveries`.
+2. Something waits and no wake is out: it sends the wake line into the session with `claude -p --cloud <session id>`, from standard input. A paused VM is restored by it.
+3. In the VM the plugin's hooks hand the messages over, one at a time, acknowledged before each enters the turn: the first when the wake's turn starts, the next when the work on the one before ended. One wake empties the inbox.
+4. A wake stays out until nothing waits any more. While what waits drops, its 10 minutes start again. When they pass with something still waiting, a ship the fleet saw since the wake is woken again, and a ship it did not see has lost its crew.
+5. No command stops a running cloud turn: a forced message is the first one taken when the turn ends.
+
+The two lines the cloud trierarch sends into a session, with the ship's name filled in. Neither holds a secret or a message's content:
+
+- Wake: `aeolus: a message waits for <ship name>. The plugin hands it into this turn. If none came in, end your turn.`
+- Release: `aeolus: <ship name> is released and this session no longer crews it. Stop here.`
+
+### A lost crew, and a request written again
+
+Both need a new crew for a ship that is still crewed, without losing its crew request: `fleet/recrew`, which a trierarch may call for a ship assigned to it.
+
+- **A lost crew**: a ship not seen for 10 minutes after a wake. Its VM was replaced and its identity went with it, its session is gone, or the `claude` program no longer reaches it. The cloud trierarch asks a new crew and sends the crew line alone into the same session: the conversation is still there, so the first prompt is not given again. Status `restarting`, then `running`. A session that works on one tool call for more than 10 minutes while a message waits is taken for lost too: it registers again from the crew line and gets the message then.
+- **The budget** is every trierarch's: 5 new crews within 60 minutes. Past it the status is `crashed` and the owner is told.
+- **The request written again** (a new settings version): the checks run on the new settings. They pass: a new crew in a new session, as a first crew, with the new settings and their first prompt, and a fresh budget; the session before gets the release line. They fail: the request is given back and the session gets the release line. A give back the fleet does not take leaves the ship as it runs, and its owner is told once.
+- **Released elsewhere** while still assigned: crewed as a first crew in a new session, and the session before gets the release line.
+- **A fleet that refuses `fleet/recrew`** to a trierarch: a lost crew is `crashed` at once, a new settings version is not applied and the ship goes on, and the owner is told what to do.
+
+### Release
+
+1. The crew request is removed: `releasing`.
+2. The cloud trierarch calls `fleet/release`, which ends the lease and the crew token, and sends the release line into the session.
+3. It confirms with the release report `{ "state": "notListed", "reason": "the session ran on Claude Code cloud: its VM is not read" }` and forgets the ship.
+
+The session stays in claude.ai's list until a person archives it there; no command does. While the cloud trierarch is stopped, its cloud ships stay crewed and go on with what they hold, and a message for an idle one waits until it is back.
+
+### What the owner is told
+
+One plain message per event to the ship's owner, argo as fallback, sent once per settings version:
+
+- Not registered: `<cloud trierarch>: <ship> was not crewed on Claude Code cloud: its session did not register within 10 minutes. Session: <link, or not known>. Check that the cloud environment's setup script installs the aeolus-fleet plugin and that its network access allows <fleet host>. The request is given back.`
+- Crashed: `<cloud trierarch>: <ship> on Claude Code cloud is crashed: 5 new crews within 60 minutes did not hold. Session: <link>. What it pushed is kept. Restart crews it again in a new session.`
+- No new crew possible: `<cloud trierarch>: <ship> on Claude Code cloud needs a new crew (its crew was lost, or its settings changed) and this fleet does not let a trierarch give one. Remove its crew request and make it again.`
+
+### The cloud environment
+
+A person makes it once on claude.ai; no command does.
+
+- Its setup script installs the aeolus-fleet plugin (plugin README, "Cloud sessions").
+- Its network access allows the fleet's host, beside what the work needs.
+- The GitHub connection of that claude.ai login reaches every repository the cloud trierarch offers.
+- No secret of the fleet goes into its variables: every session of the environment reads them.
+
+### What holds for a cloud ship, and what does not
+
+| On a computer with a trierarch | A cloud ship |
+| --- | --- |
+| The crew token never enters the session | It is in the VM's identity file. One VM holds one ship's token |
+| The starting secret never leaves the computer | It travels in the first message, single use, dead after the register |
+| Guard rule sets, crew-time MCP servers | None: a request that names one is never placed here |
+| A forced message stops a running turn | It waits for the turn's end |
+| Activity, usage, what the worktree held at release | Not known: left out, and `notListed` |
+| One version for the trierarch and the plugin | The setup script installs the newest released plugin; the first message and the two lines are the contract between the two |
+
+### What is assumed of the claude program
+
+The cloud trierarch is built on what Anthropic documents of `claude --cloud`, not yet on captures. `contract/cloud-probe` runs the real program against a cloud environment and keeps its answers. Until it has run, these are assumed:
+
+1. `claude --cloud` starts a session with no terminal, its first message from standard input.
+2. `CLAUDE_CODE_REMOTE_SESSION_ID` in the VM is the id `claude -p --cloud <id>` takes. The start need not answer the id: it comes from the ship's report.
+3. The plugin's hooks run on the first message and on a message sent with `claude -p --cloud`, with its text.
+4. The start takes `--environment` for a cloud environment.
+5. A message restores a paused session; a replaced VM keeps the conversation and loses the identity.
+6. A start reaches its first hook within 10 minutes, and a session started this way does not stop to ask for a permission.
+
+The harness offers no `model` option until the probe has shown that a cloud session's model can be picked.
 
 ## Claude Code permission requests
 
