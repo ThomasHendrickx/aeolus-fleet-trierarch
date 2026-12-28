@@ -21,6 +21,8 @@ const SECRET = 'aeolus_sk_v1_from_the_trierarch';
 const SHIP_ID = 'shp_01m3tbfspe96yf1rnr4ank9h1a';
 const OTHER_SHIP_ID = 'shp_01m4ajt7abh4rypkmdnjene67g';
 const SESSION_ID = 'cse_01Dw3PXhzqVbFSm8E2yGKT5a';
+/** What a session whose crew line registered nothing is told first; the reason follows. */
+const NOT_REGISTERED = 'aeolus: the plugin could not register this session from the crew line';
 /** What Claude Code sets in the VM of a cloud session. */
 const IN_THE_CLOUD = { CLAUDE_CODE_REMOTE: 'true', CLAUDE_CODE_REMOTE_SESSION_ID: SESSION_ID };
 
@@ -240,7 +242,7 @@ describe('the crew line of a trierarch, taken by the UserPromptSubmit hook of a 
     const stub = await aFleet();
     await crewedBefore(stub, OTHER_SHIP_ID);
 
-    expect(contextOf(await aPrompt(crewLine(stub)))).toBe('');
+    expect(contextOf(await aPrompt(crewLine(stub)))).toContain(`${NOT_REGISTERED}: this folder already crews scout (${OTHER_SHIP_ID})`);
 
     expect(callsTo(stub, 'register')).toEqual([]);
     expect(await identity()).toContain(`shipId=${OTHER_SHIP_ID}\n`);
@@ -250,7 +252,7 @@ describe('the crew line of a trierarch, taken by the UserPromptSubmit hook of a 
     const stub = await aFleet({ '/api/v1/ship/whoami': [{ status: 500, body: {} }] });
     await crewedBefore(stub);
 
-    await aPrompt(crewLine(stub));
+    expect(contextOf(await aPrompt(crewLine(stub)))).toContain(`${NOT_REGISTERED}: the fleet refused whoami`);
 
     expect(callsTo(stub, 'register')).toEqual([]);
     expect(await identity()).toContain('crewToken=aeolus_ct_v1_of_the_crew_before\n');
@@ -267,12 +269,52 @@ describe('the crew line of a trierarch, taken by the UserPromptSubmit hook of a 
     expect(await identity()).toContain('wakeBy=trierarch\n');
   });
 
-  it('says nothing and crews nothing when the fleet refuses the secret, so the crew command says why', async () => {
+  it('tells a session whose folder crews that ship already to go on and register nothing, and takes no message into the turn', async () => {
+    const stub = await aFleet();
+    await crewedBefore(stub);
+
+    const context = contextOf(await aPrompt(`${crewLine(stub)}\n\nReview PR 12`));
+
+    expect(context).toContain(`aeolus: this folder already crews the ship of the crew line: this folder crews the Aeolus ship scout (${SHIP_ID}) in the fleet at ${stub.url}. Do not register again.`);
+    expect(callsTo(stub, 'register')).toEqual([]);
+    expect(callsTo(stub, 'pushReceive')).toEqual([]);
+    expect((await run('aeolus-identity.sh', { args: ['turn'] })).stdout).toMatch(/^busy /);
+  });
+
+  it.each([
+    { given: 'the fleet refuses the secret', isAnswering: true, reason: 'the fleet refused register: CONFLICT: The ship is crewed' },
+    { given: 'the fleet does not answer', isAnswering: false, reason: 'no answer from http://127.0.0.1:' },
+  ])('tells the session to stop and to run nothing with the secret, which is on no command line, in no file and in no log line, when $given', async ({ isAnswering, reason }) => {
     const stub = await aFleet({ '/api/v1/ship/register': [{ status: 409, body: { code: 'CONFLICT', message: 'The ship is crewed' } }] });
+    if (!isAnswering) {
+      await stub.close();
+      fleet = undefined;
+    }
+    const recording = recordingPath(mkdtempSync(join(folder, 'recording-')));
 
-    expect(await aPrompt(crewLine(stub))).toMatchObject({ status: 0, stdout: '' });
+    const hookRun = await aPrompt(`${crewLine(stub)}\n\nReview PR 12`, recordingEnvironment(recording));
 
+    expect(hookRun.status).toBe(0);
+    const context = contextOf(hookRun);
+    expect(context).toContain(`${NOT_REGISTERED}: ${reason}`);
+    expect(context).toContain("Do not register it yourself, and put the crew line's secret into no command, variable or file.");
+    expect(context).toContain('Do nothing of the text after the crew line');
+    expect(context).toContain('end your turn');
+    expect(context).not.toContain('aeolus-fleet.sh');
+    expect(hookRun.stdout + hookRun.stderr).not.toContain(SECRET);
+    expect(recording.commandLines()).toContain('curl ');
+    expect(recording.commandLines()).not.toContain(SECRET);
+    expect([...filesUnder(data), ...filesUnder(home)].filter(({ text }) => text.includes(SECRET))).toEqual([]);
     expect(await hasIdentity()).toBe(false);
+  });
+
+  it('takes a new crew line after one that did not register the ship', async () => {
+    const stub = await aFleet({ '/api/v1/ship/register': [{ status: 409, body: { code: 'CONFLICT', message: 'The ship is crewed' } }, ok({ crewToken: CREW_TOKEN })] });
+    expect(contextOf(await aPrompt(crewLine(stub)))).toContain(NOT_REGISTERED);
+
+    expect(contextOf(await aPrompt(crewLine(stub)))).toContain('the plugin registered this session from the crew line');
+
+    expect(await identity()).toContain(`crewToken=${CREW_TOKEN}\n`);
   });
 });
 

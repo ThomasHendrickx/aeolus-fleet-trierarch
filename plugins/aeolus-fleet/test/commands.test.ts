@@ -32,6 +32,15 @@ describe('/aeolus-fleet:crew', () => {
     expect(command('crew')).toContain('start no watcher');
   });
 
+  it("stops without running anything where the plugin's hook could not register the ship, and registers with the secret only where no hook took the crew line", () => {
+    const [hookTook = '', noHookTook = ''] = command('crew').split('- When this turn has no context of the plugin about the crew line');
+    expect(hookTook).toContain('`the plugin could not register this session from the crew line`');
+    expect(hookTook).toContain('run no command, do not do the first task, and end your turn');
+    expect(hookTook).toContain('`this folder already crews the ship of the crew line`');
+    expect(hookTook).not.toContain('register --wake-by trierarch');
+    expect(noHookTook).toContain('register --wake-by trierarch');
+  });
+
   it('takes the squadron id of a member ship as an optional fourth argument, keeps it, and checks in', () => {
     expect(command('crew')).toContain('argument-hint: <fleetUrl> <shipId> <secret> [<squadronId>] ');
     expect(command('crew')).toContain("register '<fleet URL>' '<ship id>' '<secret>' '<location>' '<squadron id>'");
