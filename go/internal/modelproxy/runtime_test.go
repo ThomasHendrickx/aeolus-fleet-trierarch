@@ -343,6 +343,8 @@ func TestTheProxyCarriesAPermissionCallToTheTrierarchsApprovalCheckAndAnswersAtO
 	short := testsocket.Dir(t)
 	t.Cleanup(func() { _ = os.RemoveAll(short) })
 	runtime.Folder = short
+	// The proxy runs from the short folder, which the runtime's own cleanup does not know: stopped here, before that folder goes.
+	t.Cleanup(func() { _ = runtime.Keep(false) })
 	folder := filepath.Join(runtime.Sessions, scout)
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		t.Fatal(err)
