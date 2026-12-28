@@ -125,6 +125,9 @@ type Entry struct {
 	// SessionID and SessionLink are the cloud session that crews the ship, once known.
 	SessionID   string `json:"sessionId,omitempty"`
 	SessionLink string `json:"sessionLink,omitempty"`
+	// CrewLineAskedAt is when the claude program was asked to put the crew line into a new session, its second message. It is
+	// kept before the program is asked, so a line whose outcome is not known goes in no second time; a refused one is asked again.
+	CrewLineAskedAt string `json:"crewLineAskedAt,omitempty"`
 	// StartedAt is when the session registered the crew it holds now.
 	StartedAt string `json:"startedAt,omitempty"`
 	// NewCrews are when each new crew after a lost one was given, within the restart window.

@@ -2,9 +2,10 @@
 // computer reaches it (docs/trierarch.md, "Claude Code cloud"): whether the
 // program is signed in to claude.ai, the start of a cloud session on the
 // GitHub repository and branch of a folder, and a message into a session that
-// exists. A message goes in on standard input, never on a command line, so the
-// starting secret a first message carries is in no process list and no file.
-// The program's command lines sit here alone.
+// exists. A start runs in a terminal of its own, its first message a word of
+// the command line. A message into a session goes in on standard input, never
+// on a command line, so the starting secret a crew line carries is in no
+// process list and no file. The program's command lines sit here alone.
 package cloudsession
 
 import (
@@ -23,9 +24,6 @@ import (
 
 // DefaultTimeout is how long one run of the claude program may take.
 const DefaultTimeout = 2 * time.Minute
-
-// masked stands in the program's answer for the starting secret.
-const masked = "[masked: the starting secret]"
 
 // claudeAi is the login a cloud session needs, as `claude auth status` names it.
 const claudeAi = "claude.ai"
@@ -48,14 +46,13 @@ type Session struct {
 
 // Start is the start of a cloud session.
 type Start struct {
-	// Folder is a clone of the GitHub repository, at the branch the session starts on.
+	// Folder is a clone of the GitHub repository, at the branch the session starts on. The claude program has to trust it, or
+	// it stops to ask.
 	Folder string
-	// Environment is the cloud environment the session starts in; the login's default one when empty.
+	// Environment is the id of the cloud environment the session starts in; the login's default one when empty.
 	Environment string
-	// Message is the session's first message.
+	// Message is the session's first message. It is a word of the command line, so it holds no secret.
 	Message string
-	// Secret is the starting secret the message carries, masked in whatever the program answers.
-	Secret string
 }
 
 // Refusal is the claude program refusing: it ran and ended with a failure. Reason is its last line.
@@ -159,16 +156,19 @@ func (p Program) Version(ctx context.Context) (string, error) {
 	return version, nil
 }
 
-// Start starts a cloud session on the GitHub repository and branch of the folder, with the first message on standard input. A refusal of the program made no session; any other failure leaves it unknown whether one started.
+// Start starts a cloud session on the GitHub repository and branch of the folder, in a terminal of its own, with the first
+// message as its last word: the claude program starts none without a terminal, and takes the cloud environment from its
+// settings. A refusal of the program made no session; any other failure leaves it unknown whether one started.
 func (p Program) Start(ctx context.Context, start Start) (Session, error) {
-	words := []string{"--cloud"}
+	var words []string
 	if start.Environment != "" {
-		words = append(words, "--environment", start.Environment)
+		settings, err := json.Marshal(map[string]any{"remote": map[string]string{"defaultEnvironmentId": start.Environment}})
+		if err != nil {
+			return Session{}, fmt.Errorf("name the cloud environment: %w", err)
+		}
+		words = append(words, "--settings", string(settings))
 	}
-	said, err := p.run(ctx, start.Folder, start.Message, words...)
-	if start.Secret != "" {
-		said.stdout, said.stderr = strings.ReplaceAll(said.stdout, start.Secret, masked), strings.ReplaceAll(said.stderr, start.Secret, masked)
-	}
+	said, err := p.runInTerminal(ctx, start.Folder, append(words, "--cloud", start.Message)...)
 	if err != nil {
 		return Session{}, err
 	}

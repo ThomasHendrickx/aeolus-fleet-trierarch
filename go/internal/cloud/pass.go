@@ -312,25 +312,27 @@ func (p *Pass) shipOf(shipID string) (fleet.CloudShip, error) {
 	return ship, nil
 }
 
-// crew starts the ship's cloud session on its repository, with the first message on standard input. The start is kept as asked
-// before the claude program is asked, so a session is never started twice for one secret: a start whose outcome is not known
-// is not asked again, and the wait for the register decides it.
+// crew starts the ship's cloud session on its repository, with a first message that holds no secret, and gives it its crew
+// line as its second message. The start is kept as asked before the claude program is asked, so a session is never started
+// twice for one request: a start whose outcome is not known, or that named no session, is not asked again, and the wait for
+// the register decides it.
 func (p *Pass) crew(ctx context.Context, state State, entry Entry, request reconciler.Request, secret string) (State, error) {
 	folder, err := p.Repositories.Checkout(ctx, entry.Repository, entry.Ref)
 	if err != nil {
 		return p.startFailed(state, entry, request, err.Error(), reasonCrewFailed(reconciler.CrewFailureBudget, err))
 	}
-	if secret == "" {
-		if secret, err = p.Fleet.StartingSecret(entry.ShipID); err != nil {
-			return state, fmt.Errorf("ask its starting secret: %w", err)
+	if entry.ShipName == "" {
+		ship, err := p.shipOf(entry.ShipID)
+		if err != nil {
+			return state, err
 		}
+		entry.ShipName = ship.Name
 	}
 	entry.StartAskedAt = p.stamp()
 	if state, err = p.put(state, entry); err != nil {
 		return state, err
 	}
-	line := crewLine(p.Self.FleetURL, entry.ShipID, secret, request.Settings.Squadron)
-	session, err := p.Sessions.Start(ctx, cloudsession.Start{Folder: folder, Environment: p.Configuration.Environment, Message: firstMessage(line, request.Settings.FirstPrompt), Secret: secret})
+	session, err := p.Sessions.Start(ctx, cloudsession.Start{Folder: folder, Environment: p.Configuration.Environment, Message: startMessage(nameOf(entry))})
 	var refusal *cloudsession.Refusal
 	if errors.As(err, &refusal) {
 		// A refused start made no session, so the next pass asks again.
@@ -341,9 +343,49 @@ func (p *Pass) crew(ctx context.Context, state State, entry Entry, request recon
 		p.Log(fmt.Sprintf("%s (%s): the start of its cloud session gave no answer: %v; no second one is asked, and the request is given back unless the session registers within %s", nameOf(entry), entry.ShipID, err, p.registerWindow()))
 		return state, nil
 	}
+	if session.ID == "" {
+		p.Log(fmt.Sprintf("%s (%s): the start of its cloud session named no session, so its crew line cannot go in; no second one is asked, and the request is given back unless the session registers within %s", nameOf(entry), entry.ShipID, p.registerWindow()))
+		return state, nil
+	}
 	entry.SessionID, entry.SessionLink = session.ID, session.Link
-	p.Log(fmt.Sprintf("%s (%s): cloud session started on %s; waiting for it to register", nameOf(entry), entry.ShipID, entry.Repository))
-	return p.put(state, entry)
+	if entry.SessionLink == "" {
+		entry.SessionLink = cloudsession.LinkOf(session.ID)
+	}
+	p.Log(fmt.Sprintf("%s (%s): cloud session %s started on %s", nameOf(entry), entry.ShipID, entry.SessionLink, entry.Repository))
+	if state, err = p.put(state, entry); err != nil {
+		return state, err
+	}
+	return p.giveCrewLine(ctx, state, entry, request, secret)
+}
+
+// giveCrewLine puts the crew line, then the request's first prompt, into the new session as its second message, on standard
+// input: the secret is on no command line. A line the claude program refuses goes in again on the next pass, with a new
+// secret, while the wait for the register lasts; one whose outcome is not known goes in no second time.
+func (p *Pass) giveCrewLine(ctx context.Context, state State, entry Entry, request reconciler.Request, secret string) (State, error) {
+	var err error
+	if secret == "" {
+		if secret, err = p.Fleet.StartingSecret(entry.ShipID); err != nil {
+			return state, fmt.Errorf("ask its starting secret: %w", err)
+		}
+	}
+	entry.CrewLineAskedAt = p.stamp()
+	if state, err = p.put(state, entry); err != nil {
+		return state, err
+	}
+	line := crewLine(p.Self.FleetURL, entry.ShipID, secret, request.Settings.Squadron)
+	_, err = p.Sessions.Send(ctx, entry.SessionID, crewMessage(line, request.Settings.FirstPrompt))
+	var refusal *cloudsession.Refusal
+	if errors.As(err, &refusal) {
+		entry.CrewLineAskedAt = ""
+		p.Log(fmt.Sprintf("%s (%s): Claude Code cloud refused its crew line: %s; the next pass sends it again", nameOf(entry), entry.ShipID, strings.ReplaceAll(refusal.Reason, secret, maskedSecret)))
+		return p.put(state, entry)
+	}
+	if err != nil {
+		p.Log(fmt.Sprintf("%s (%s): its crew line gave no answer: %s; it is not sent a second time, and the request is given back unless the session registers within %s", nameOf(entry), entry.ShipID, strings.ReplaceAll(err.Error(), secret, maskedSecret), p.registerWindow()))
+		return state, nil
+	}
+	p.Log(fmt.Sprintf("%s (%s): its crew line went into its cloud session; waiting for it to register", nameOf(entry), entry.ShipID))
+	return state, nil
 }
 
 // startFailed counts a start that made no session: the next pass tries again, and the third in a row gives the request back
@@ -398,6 +440,9 @@ func (p *Pass) awaitRegister(ctx context.Context, state State, entry Entry, requ
 		return p.registered(state, entry, ship)
 	}
 	if p.since(entry.StartAskedAt) < p.registerWindow() {
+		if entry.Status == StatusCrewing && entry.SessionID != "" && entry.CrewLineAskedAt == "" {
+			return p.giveCrewLine(ctx, state, entry, request, "")
+		}
 		return state, nil
 	}
 	if entry.Status == StatusRestarting {
@@ -422,15 +467,21 @@ func (p *Pass) statesItsSession(entry Entry, ship fleet.CloudShip) bool {
 	if entry.Status == StatusRestarting {
 		return ship.SessionID != "" || entry.SessionID != ""
 	}
-	return ship.SessionID != "" && ship.SessionID != entry.FormerSessionID
+	return ship.SessionID != "" && !isSameSession(ship.SessionID, entry.FormerSessionID)
 }
 
-// registered keeps the session the ship's own report states, and writes the status running.
+// isSameSession is whether the two ids name one session: a session's own VM states it as `cse_`, and its page as `session_`.
+func isSameSession(one string, other string) bool {
+	return one != "" && cloudsession.LinkOf(one) == cloudsession.LinkOf(other)
+}
+
+// registered writes the status running, and keeps the session the ship's own report states where the cloud trierarch knows
+// none.
 func (p *Pass) registered(state State, entry Entry, ship fleet.CloudShip) (State, error) {
 	entry = withSessionOf(entry, ship)
 	now := p.stamp()
 	entry.Status, entry.Since, entry.StartedAt = StatusRunning, now, now
-	entry.StartAskedAt, entry.StartRefusals, entry.FormerSessionID = "", 0, ""
+	entry.StartAskedAt, entry.CrewLineAskedAt, entry.StartRefusals, entry.FormerSessionID = "", "", 0, ""
 	if err := p.Fleet.WriteStatus(entry.ShipID, StatusRunning, len(entry.NewCrews), entry.StartedAt); err != nil {
 		return state, err
 	}
@@ -479,10 +530,14 @@ func (p *Pass) tellOwner(request reconciler.Request, entry Entry, key string, te
 	return p.Fleet.ReportToArgo(notices.OwnerUnreachable(text, *request.OwnerName, refusal.Code, refusal.Message), key+":owner-unreachable")
 }
 
-// withSessionOf is the entry with the session the ship's report states, when it states one.
+// withSessionOf is the entry with the session the ship's report states, where the entry knows none. The session the start
+// named stays: it is the id the claude program takes a message for.
 func withSessionOf(entry Entry, ship fleet.CloudShip) Entry {
-	if ship.SessionID != "" && (ship.SessionID != entry.SessionID || entry.SessionLink == "") {
-		entry.SessionID, entry.SessionLink = ship.SessionID, cloudsession.LinkOf(ship.SessionID)
+	if entry.SessionID == "" && ship.SessionID != "" {
+		entry.SessionID = ship.SessionID
+	}
+	if entry.SessionLink == "" {
+		entry.SessionLink = cloudsession.LinkOf(entry.SessionID)
 	}
 	return entry
 }

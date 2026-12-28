@@ -59,9 +59,15 @@ func crewLine(fleetURL string, shipID string, secret string, squadron string) st
 	return strings.Join(append(words, "--wake-by", "trierarch"), " ")
 }
 
-// firstMessage is the first message into a new cloud session: the crew line, an empty line, then the request's first prompt as
-// it wrote it, when it has one.
-func firstMessage(line string, firstPrompt string) string {
+// startMessage is the first message of a new cloud session. It is a word of the claude program's command line, so it holds no
+// secret: it names the ship, which is how the session is listed on claude.ai, and says that the crew line follows.
+func startMessage(shipName string) string {
+	return fmt.Sprintf("aeolus: this session is started to crew %s. Its crew line comes in the next message. End your turn and wait for it.", shipName)
+}
+
+// crewMessage is the message that crews a new cloud session, its second: the crew line, an empty line, then the request's first
+// prompt as it wrote it, when it has one.
+func crewMessage(line string, firstPrompt string) string {
 	if firstPrompt == "" {
 		return line
 	}

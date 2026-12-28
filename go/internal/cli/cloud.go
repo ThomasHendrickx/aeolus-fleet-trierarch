@@ -175,7 +175,7 @@ var flagsACloudTrierarchDoesNotUse = []string{"--harnesses", "--unattended", "--
 
 // cloudInit is `init --cloud`, the setup of a cloud trierarch from the setup line of a machine of its own (docs/trierarch.md,
 // "Claude Code cloud"): it registers that ship and keeps its crew token, never the secret, in cloud/, writes its
-// configuration, and installs the service on a computer that has none. Run again with the same line, it registers nothing and
+// configuration, trusts the folder of its clones for the claude program, and installs the service on a computer that has none. Run again with the same line, it registers nothing and
 // keeps the configuration. It changes nothing of the computer's own trierarch.
 func cloudInit(at paths.Paths, machine Machine, command parsed, secret string) (answer, error) {
 	fleetURL, shipID, err := askedCrew(Flags{FleetURL: command.values["--fleet-url"], ShipID: command.values["--ship-id"], Secret: secret})
@@ -242,6 +242,11 @@ func cloudInit(at paths.Paths, machine Machine, command parsed, secret string) (
 		}
 		said = append(said, fmt.Sprintf("Wrote the configuration at %s: %s.", at.Cloud.Config, describeCloudConfiguration(configuration)))
 	}
+	// The claude program starts a cloud session from a clone in this folder, and stops to ask in a folder it does not trust.
+	if err := machine.ClaudeCode(machine.HomeDirectory, variable(machine.Environ, "CLAUDE_CONFIG_DIR")).Trust(at.Cloud.Repositories); err != nil {
+		return answer{}, fmt.Errorf("trust %s for the claude program: %w", at.Cloud.Repositories, err)
+	}
+	said = append(said, fmt.Sprintf("The claude program trusts %s, where the cloud trierarch keeps its clones: a start there asks no trust question.", at.Cloud.Repositories))
 	if machine.CloudSignedIn != nil {
 		if isSignedIn, err := machine.CloudSignedIn(); err == nil && isSignedIn {
 			said = append(said, "The claude program is signed in to claude.ai.")
