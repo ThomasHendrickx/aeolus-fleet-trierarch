@@ -136,6 +136,9 @@ type Entry struct {
 	StartRefusals int `json:"startRefusals,omitempty"`
 	// Wake is the wake that is out: when it went and what waited then.
 	Wake *Wake `json:"wake,omitempty"`
+	// HeldSince is since when every pass saw the crew hold a delivery it took and did not confirm. One held through the wake
+	// window waits: its hand-over failed in the VM, and the next prompt makes the plugin's hook take it again.
+	HeldSince string `json:"heldSince,omitempty"`
 	// FormerSessionID is the session that crewed the ship before, which has yet to be told it is released.
 	FormerSessionID string `json:"formerSessionId,omitempty"`
 	// NotApplied is the settings version the fleet let the trierarch give no new crew for, or took no give back of.

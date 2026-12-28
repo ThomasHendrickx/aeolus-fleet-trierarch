@@ -543,7 +543,8 @@ func withSessionOf(entry Entry, ship fleet.CloudShip) Entry {
 }
 
 // watch looks after a running ship: it wakes its session once when a message waits, and finds a crew that was lost. What waits
-// is what is open and not held by the crew. A wake stays out until what waits drops, which restarts its window, as the plugin's
+// is what is open and not held by the crew, and what the crew holds once it held a delivery through the wake window without
+// confirming it. A wake stays out until what waits drops, which restarts its window, as the plugin's
 // hooks then take one message after the other; when the window ends, a ship the fleet saw since the wake line went is woken
 // again, so also one that took a message and left others waiting, and one it did not see has lost its crew. A ship released
 // elsewhere is crewed again, and one another crew holds is left alone.
@@ -561,7 +562,11 @@ func (p *Pass) watch(ctx context.Context, state State, entry Entry, request reco
 	}
 	known := entry
 	entry = withSessionOf(entry, ship)
+	entry.HeldSince = p.heldSince(entry, ship)
 	waiting := ship.OpenDeliveries - ship.InFlightDeliveries
+	if entry.HeldSince != "" && p.since(entry.HeldSince) >= p.wakeWindow() {
+		waiting = ship.OpenDeliveries
+	}
 	switch {
 	case entry.Wake == nil && waiting > 0:
 		return p.wake(ctx, state, entry, waiting)
@@ -578,10 +583,23 @@ func (p *Pass) watch(ctx context.Context, state State, entry Entry, request reco
 		p.Log(fmt.Sprintf("%s (%s): not seen by the fleet for %s after its wake, so its crew is lost", nameOf(entry), entry.ShipID, p.wakeWindow()))
 		return p.lost(ctx, state, entry, request)
 	}
-	if entry.SessionID == known.SessionID && isSameWake(entry.Wake, known.Wake) {
+	if entry.SessionID == known.SessionID && isSameWake(entry.Wake, known.Wake) && entry.HeldSince == known.HeldSince {
 		return state, nil
 	}
 	return p.put(state, entry)
+}
+
+// heldSince is since when the crew holds a delivery it took and did not confirm: this pass when it held none the pass before,
+// and no time when it holds none now.
+func (p *Pass) heldSince(entry Entry, ship fleet.CloudShip) string {
+	switch {
+	case ship.InFlightDeliveries <= 0:
+		return ""
+	case entry.HeldSince == "":
+		return p.stamp()
+	default:
+		return entry.HeldSince
+	}
 }
 
 func isSameWake(one *Wake, other *Wake) bool {
@@ -613,7 +631,7 @@ func (p *Pass) lost(ctx context.Context, state State, entry Entry, request recon
 	}
 	now := p.stamp()
 	entry.NewCrews = append(entry.NewCrews, now)
-	entry.Status, entry.Since, entry.StartAskedAt, entry.Wake = StatusRestarting, now, "", nil
+	entry.Status, entry.Since, entry.StartAskedAt, entry.Wake, entry.HeldSince = StatusRestarting, now, "", nil, ""
 	state, err := p.put(state, entry)
 	if err != nil {
 		return state, err
@@ -666,7 +684,7 @@ func (p *Pass) crashed(state State, entry Entry, request reconciler.Request, key
 	if err := p.tellOwner(request, entry, key, text); err != nil {
 		return state, err
 	}
-	entry.Status, entry.Since, entry.StartAskedAt, entry.Wake = StatusCrashed, p.stamp(), "", nil
+	entry.Status, entry.Since, entry.StartAskedAt, entry.Wake, entry.HeldSince = StatusCrashed, p.stamp(), "", nil, ""
 	p.Log(fmt.Sprintf("%s (%s): crashed; its owner is told", nameOf(entry), entry.ShipID))
 	return p.put(state, entry)
 }
@@ -778,7 +796,7 @@ func (p *Pass) release(ctx context.Context, state State, entry Entry) (State, er
 	}
 	p.tellReleased(ctx, entry)
 	// The session is told once: a confirmation that fails is asked again without it.
-	entry.Status, entry.Since, entry.SessionID, entry.Wake = StatusReleasing, p.stamp(), "", nil
+	entry.Status, entry.Since, entry.SessionID, entry.Wake, entry.HeldSince = StatusReleasing, p.stamp(), "", nil, ""
 	if state, err = p.put(state, entry); err != nil {
 		return state, err
 	}
