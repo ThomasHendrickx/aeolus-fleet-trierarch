@@ -13,11 +13,17 @@ repository it is given.
 """
 
 import argparse
+import fcntl
 import json
 import os
+import pty
 import re
+import select
+import signal
+import struct
 import subprocess
 import sys
+import termios
 import threading
 import time
 from pathlib import Path
@@ -26,6 +32,10 @@ from pathlib import Path
 AT_WORK_WAIT_SECONDS = 15
 HOOK_LOG = "$HOME/.aeolus-cloud-probe.jsonl"
 HOOK_SCRIPT = ".claude/aeolus-cloud-probe-hook.sh"
+# The size of the terminal the start runs in: wide, so the program wraps no line that names the session.
+TERMINAL_ROWS, TERMINAL_COLUMNS = 50, 250
+# The colours and movements a program writes to a terminal, which are no part of what it said.
+TERMINAL_CODES = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 SESSION_ID = re.compile(r"\b(?:session|cse)_[0-9A-Za-z]+\b")
 SESSION_PAGE = re.compile(r"https://claude\.ai/code/(?:session|cse)_[0-9A-Za-z]+")
 
@@ -79,6 +89,40 @@ class Probe:
         capture = {"step": step, "command": words, "stdin": stdin, "seconds": round(time.monotonic() - began, 1), "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **capture}
         if keeps:
             self.keep(capture)
+        return capture
+
+    def run_in_terminal(self, step, words, cwd=None):
+        """Runs a program in a terminal of its own, nothing typed into it, and keeps what it wrote there, as plain text."""
+        began = time.monotonic()
+        controller, terminal = pty.openpty()
+        fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", TERMINAL_ROWS, TERMINAL_COLUMNS, 0, 0))
+        process = subprocess.Popen(words, cwd=cwd, stdin=terminal, stdout=terminal, stderr=terminal, start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
+        os.close(terminal)
+        wrote, capture = b"", {}
+        until = began + self.args.timeout
+        while True:
+            if time.monotonic() >= until:
+                os.killpg(process.pid, signal.SIGKILL)
+                capture = {"timedOutAfterSeconds": self.args.timeout}
+                break
+            ready, _, _ = select.select([controller], [], [], 1)
+            if not ready:
+                if process.poll() is not None:
+                    break
+                continue
+            try:
+                part = os.read(controller, 65536)
+            except OSError:
+                # A terminal ends so once the program closed it.
+                break
+            if not part:
+                break
+            wrote += part
+        process.wait()
+        os.close(controller)
+        said = TERMINAL_CODES.sub("", wrote.decode(errors="replace")).replace("\r", "")
+        capture = {"step": step, "command": words, "stdin": "", "inTerminal": True, "seconds": round(time.monotonic() - began, 1), "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "exit": None if capture else process.returncode, "stdout": said, "stderr": "", **capture}
+        self.keep(capture)
         return capture
 
     def keep(self, capture):
@@ -142,13 +186,14 @@ class Probe:
         return name
 
     def start(self):
-        words = ["--cloud"]
+        """The start, in a terminal of its own with the first message as its last word: the program starts no session without one."""
+        words = []
         if self.args.environment:
-            words += ["--environment", self.args.environment]
+            words += ["--settings", json.dumps({"remote": {"defaultEnvironmentId": self.args.environment}})]
         if self.args.model:
             words += ["--model", self.args.model]
         first = f"This is a probe of this cloud session, no task. Its word is {self.nonce}. Answer with the single word ready."
-        return self.claude("start", words, stdin=first, cwd=str(self.repository))
+        return self.run_in_terminal("start", [self.args.claude, *words, "--cloud", first], cwd=str(self.repository))
 
     def send(self, step, session, text, timeout=None):
         return self.claude(step, ["-p", "--cloud", session, "--output-format", "json"], stdin=text, timeout=timeout)
@@ -167,13 +212,13 @@ class Probe:
         read_back = next((step for step in self.steps if step["step"] == "read-back"), None)
         said = (read_back or {}).get("stdout", "")
         answers = {
-            "1 start without a terminal, first message on standard input": f"exit {start['exit']} after {start['seconds']} s: see the start capture",
+            "1 start in a terminal of its own, the first message its last word": f"exit {start['exit']} after {start['seconds']} s: see the start capture",
             "2 the start answers the session's id": named.group(0) if named else "no id in what it wrote",
             "3 CLAUDE_CODE_REMOTE_SESSION_ID is the id -p --cloud takes": "compare the read-back's printenv with the session " + (session or "(none)"),
             "4 hooks run on the first message and on a -p --cloud message, with its text": "the read-back's hook lines: one UserPromptSubmit with the first message, one with the read-back's own text" if said else "no read-back",
             "5 the model can be picked": f"started with --model {self.args.model}: see the start capture and the SessionStart line" if self.args.model else "not asked: run again with --model",
             "6 the session starts on the branch of the folder": f"the read-back's branch should be {branch}",
-            "7 the start can name the cloud environment": f"started with --environment {self.args.environment}: see the start capture" if self.args.environment else "not asked: run again with --environment",
+            "7 the start can name the cloud environment": f"started with {self.args.environment} in its settings: see the start capture" if self.args.environment else "not asked: run again with --environment",
             "8 after a pause and after a replaced VM": "by hand: run again later with --session, and compare the hook lines and the word the session remembers",
             "9 a message sent while the session works": "compare when at-work-second was answered with at-work-first, and the order of the hook lines in the last read-back",
             "10 how long a start takes until the first hook": "the first hook line's time minus the start capture's time",
@@ -215,7 +260,7 @@ def arguments():
     parser = argparse.ArgumentParser(description="Probe what the claude program does on Claude Code cloud, and keep its answers as captures.")
     parser.add_argument("--repository", required=True, help="a clean clone of a GitHub repository of the probe's own, which the cloud environment may read")
     parser.add_argument("--push", action="store_true", help="allow the probe to push its branch with its hooks to the repository's origin")
-    parser.add_argument("--environment", help="the cloud environment to start in; the login's default one without")
+    parser.add_argument("--environment", help="the id of the cloud environment to start in (env_...), named in the start's settings; the login's default one without")
     parser.add_argument("--model", help="a model to start the session with")
     parser.add_argument("--session", help="go on in this session instead of starting one: after a pause, or after its VM was replaced")
     parser.add_argument("--claude", default="claude", help="the claude program")
