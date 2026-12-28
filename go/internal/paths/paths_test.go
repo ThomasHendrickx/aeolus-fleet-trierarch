@@ -67,3 +67,20 @@ func TestTheScratchLinksAreAShortFolderInAeolusBesideTheTrierarchsFolder(t *test
 		t.Fatalf("ScratchLinks = %q, want /home/me/.aeolus/t", at.ScratchLinks)
 	}
 }
+
+func TestTheCloudTrierarchsFilesAreInAFolderOfItsOwn(t *testing.T) {
+	at := Of("/home/me", "")
+
+	want := Cloud{
+		Home:                "/home/me/.aeolus/trierarch/cloud",
+		CrewToken:           "/home/me/.aeolus/trierarch/cloud/crew-token",
+		Config:              "/home/me/.aeolus/trierarch/cloud/config.json",
+		State:               "/home/me/.aeolus/trierarch/cloud/state.json",
+		Running:             "/home/me/.aeolus/trierarch/cloud/running.json",
+		TrustedRepositories: "/home/me/.aeolus/trierarch/cloud/trusted-repositories.json",
+		Repositories:        "/home/me/.aeolus/trierarch/cloud/repositories",
+	}
+	if at.Cloud != want {
+		t.Errorf("Cloud = %+v, want %+v", at.Cloud, want)
+	}
+}
