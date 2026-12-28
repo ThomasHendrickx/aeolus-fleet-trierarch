@@ -478,6 +478,16 @@ describe('the messages of a cloud ship: its hooks take them when a turn starts o
     expect(callsTo(stub, 'pushReceive')).toHaveLength(1);
   });
 
+  it('puts a message in at the next prompt when its acknowledgement failed as the turn before started and as it ended', async () => {
+    const failedAck: StubAnswer = { status: 500, body: {} };
+    const stub = await anIdleCloudShip({ '/api/v1/ship/pushReceive': [receiving(aDelivery(FIRST)), receiving()], '/api/v1/ship/ack': [failedAck, failedAck, ok()] });
+    await aPrompt(WAKE);
+    expect(keptOpenWith(await aTurnEnds())).toBe('');
+
+    expect(contextOf(await aPrompt(WAKE))).toContain(workOf(FIRST));
+    expect(callsTo(stub, 'ack')).toHaveLength(3);
+  });
+
   it('adds nothing to the turn when no message waits', async () => {
     await anIdleCloudShip({});
 
