@@ -35,6 +35,8 @@ let_end() {
   aeolus_report_turn "$(aeolus_identity_read "$identity")"
 }
 
+aeolus_report_cloud_session
+
 root="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 ship_name="$(aeolus_identity_field "$identity_text" shipName)"
 

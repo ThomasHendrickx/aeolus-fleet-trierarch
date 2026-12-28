@@ -16,9 +16,10 @@ set -uo pipefail
 payload="$(cat)"
 ! aeolus_codex_hook || exit 0
 aeolus_hook_folder "$payload" || exit 1
-[ -z "$(aeolus_json_string "$payload" agent_id)" ] || exit 0
 identity="$(aeolus_identity_file 2>/dev/null)" || exit 0
 identity_text="$(aeolus_identity_read "$identity")" || exit 0
+aeolus_report_cloud_session
+[ -z "$(aeolus_json_string "$payload" agent_id)" ] || exit 0
 
 root="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 denied='aeolus: this tool call did not run: a message came in first. Read it, then go on, and make the call again if you still need it.'

@@ -1300,6 +1300,18 @@ EOF
   fi
 }
 
+# A JSON object with a member added last, so it wins over a member of the same
+# name (the last of two keys counts). <json object> <member as JSON text>
+aeolus_json_with() {
+  local object
+  object="$(printf '%s' "$1" | sed -e ':a' -e '$!{N;ba' -e '}' -e 's/[[:space:]]*$//')"
+  if printf '%s' "$object" | tr -d '\n' | grep -Eq '^[[:space:]]*\{[[:space:]]*\}$'; then
+    printf '{%s}' "$2"
+  else
+    printf '%s,%s}' "${object%\}}" "$2"
+  fi
+}
+
 # Each element of a JSON array, as its JSON text on a line of its own; nothing
 # for anything that is not an array. A string's newlines are escaped in JSON,
 # so an element never spans lines. <json array>
@@ -1492,4 +1504,62 @@ aeolus_crewed_from_the_line() {
   [ -z "$squadron" ] || printf 'This ship is a member of the squadron %s. Before anything else, check in at its flagship %s, as the Aeolus Fleet crew-a-ship skill says for a squadron member. ' "$squadron" "$squadron"
   printf "Go on as the Aeolus Fleet crew-a-ship skill says: fetch the protocol. Receive and ack nothing: the plugin's hooks hand each message over, one at a time, when a turn starts or ends. "
   printf 'Then do what the text after the crew line asks, when there is any, and end your turn only once that is done or waits on someone. The trierarch wakes this session when work arrives: start no watcher.'
+}
+
+# Whether the folder's ship is a cloud ship of a trierarch on another computer:
+# the trierarch wakes it, and with no socket of its own to call over, the
+# folder holds its crew token and its hooks take its messages.
+# <identity text>
+aeolus_is_cloud_ship() {
+  aeolus_woken_by_trierarch "$1" && [ -z "$(aeolus_identity_field "$1" socket)" ]
+}
+
+# What the reports of a cloud ship say of its session, as members of their
+# details: the id the trierarch sends its text to. Nothing for any other ship,
+# or when Claude Code names no id. <identity text>
+aeolus_cloud_session_details() {
+  aeolus_is_cloud_session && aeolus_is_cloud_ship "$1" || return 0
+  [ -z "${CLAUDE_CODE_REMOTE_SESSION_ID:-}" ] || printf '"cloudSession":{"id":"%s"}' "$(aeolus_json_escape "$CLAUDE_CODE_REMOTE_SESSION_ID")"
+}
+
+# A report's input with members added to its details: to the details it sets, to
+# the patch it gives, or as a patch of their own. Details or a patch of null
+# clear what was there, so the members are then the whole details.
+# <report input> <members as JSON text>
+aeolus_report_with() {
+  local input="$1" members="$2" details patch
+  details="$(aeolus_json_value "$input" details)"
+  patch="$(aeolus_json_value "$input" detailsPatch)"
+  if [ "$patch" = null ]; then
+    input="$(printf '%s' "$input" | sed 's/"detailsPatch"[[:space:]]*:[[:space:]]*null/"details":null/')"
+    details=null
+  fi
+  case "$details" in
+    '{'*) aeolus_json_with "$input" "\"details\":$(aeolus_json_with "$details" "$members")" ;;
+    null) aeolus_json_with "$input" "\"details\":{${members}}" ;;
+    *)
+      [ "${patch:0:1}" = '{' ] || patch='{}'
+      aeolus_json_with "$input" "\"detailsPatch\":$(aeolus_json_with "$patch" "$members")"
+      ;;
+  esac
+}
+
+# Marks that the fleet has not taken the session's id of a cloud ship yet:
+# without it the trierarch cannot wake the session. Any report that carries the
+# id clears it.
+aeolus_session_unreported_file() {
+  local folder dir
+  folder="$(aeolus_folder)" || return 1
+  dir="$(aeolus_ships_dir)" || return 1
+  printf '%s/%s.sessionUnreported' "$dir" "$(aeolus_key "$folder")"
+}
+
+# Reports that the ship is crewed on Claude Code cloud, with the session's id,
+# while the fleet has not taken that: a report not taken goes again with the
+# next hook. One call, bounded as an acknowledgement is.
+aeolus_report_cloud_session() {
+  [ -f "$(aeolus_session_unreported_file)" ] || return 0
+  AEOLUS_CALL_MAX_SECONDS="${AEOLUS_CONFIRM_SECONDS:-3}" AEOLUS_BUSY_WAITS='' \
+    "$(dirname "${BASH_SOURCE[0]}")/aeolus-fleet.sh" report '{"state":"working","note":"crewed on Claude Code cloud"}' >/dev/null 2>&1
+  return 0
 }

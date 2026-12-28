@@ -282,6 +282,11 @@ register() {
   printf '%s\n' "$token" | "$(dirname "$0")/aeolus-identity.sh" write ${wake_by:+--wake-by "$wake_by"} "$fleet_url" "$ship_id" "$name" ${squadron:+"$squadron"} >/dev/null || exit 1
   # A session registers inside a turn: no prompt that reaches it before that turn ends starts one.
   [ -z "$wake_by" ] || aeolus_mark_turn busy
+  # The trierarch reads the session's id in the ship's report, to wake it.
+  if [ -n "$(aeolus_cloud_session_details "$(aeolus_identity_read "$identity")")" ]; then
+    : > "$(aeolus_session_unreported_file)"
+    aeolus_report_cloud_session
+  fi
   echo "aeolus: this folder now crews ${name} (${ship_id})"
 }
 
@@ -360,13 +365,14 @@ esac
 # model the input states (the last of two keys counts).
 model_file="$(aeolus_model_file)"
 if { [ "$command" = send ] || [ "$command" = ask ] || [ "$command" = openMeeting ] || [ "$command" = openCall ] || [ "$command" = addToMeeting ] || { [ "$command" = requestMic ] && printf '%s' "$input" | grep -Eq '"payload"[[:space:]]*:'; }; } && model="$(head -n 1 "$model_file" 2>/dev/null)"; then
-  model="$(aeolus_json_escape "$model")"
-  input="$(printf '%s' "$input" | sed -e ':a' -e '$!{N;ba' -e '}' -e 's/[[:space:]]*$//')"
-  if printf '%s' "$input" | grep -Eq '^[[:space:]]*\{[[:space:]]*\}$'; then
-    input="{\"model\":\"${model}\"}"
-  else
-    input="${input%\}},\"model\":\"${model}\"}"
-  fi
+  input="$(aeolus_json_with "$input" "\"model\":\"$(aeolus_json_escape "$model")\"")"
+fi
+
+# Every report of a cloud ship names its session, so one that sets the details
+# whole, or clears them, does not lose it.
+session_details=''
+if [ "$command" = report ] && session_details="$(aeolus_cloud_session_details "$identity_text")" && [ -n "$session_details" ]; then
+  input="$(aeolus_report_with "$input" "$session_details")"
 fi
 
 token="$(aeolus_identity_field "$identity_text" crewToken)"
@@ -386,6 +392,7 @@ if [ "$command" = media ]; then
   printf '{"path":"%s","contentType":"%s","bytes":%s}\n' "$(aeolus_json_escape "$media_path")" "$(aeolus_json_escape "$body")" "$(wc -c <"$media_path" | tr -d ' ')"
   exit 0
 fi
+[ -z "$session_details" ] || rm -f "$(aeolus_session_unreported_file)"
 # A ping the watcher handed over is handled once pong answered it.
 [ "$command" != pong ] || aeolus_store_ponged "$2"
 # What receive answers goes through the approval path as the push receive's
