@@ -38,7 +38,16 @@ func TestARequestForClaudeCodeCloudIsCrewedInACloudSessionAndRunsOnceItRegistere
 	equal(t, "requests given back", len(w.fleet.givenBack), 0)
 }
 
-func TestTheFirstMessageIsTheCrewLineThenAnEmptyLineThenTheFirstPrompt(t *testing.T) {
+func TestANewSessionStartsOnAFirstMessageThatNamesTheShipAndHoldsNoSecret(t *testing.T) {
+	w := aWorld(t)
+	w.assign(aRequest("shp_1"))
+
+	w.run()
+
+	equal(t, "the first message", w.sessions.starts[0].Message, "aeolus: this session is started to crew ship-1. Its crew line comes in the next message. End your turn and wait for it.")
+}
+
+func TestTheSecondMessageIsTheCrewLineThenAnEmptyLineThenTheFirstPrompt(t *testing.T) {
 	cases := []struct {
 		name    string
 		change  func(*reconciler.Request)
@@ -56,8 +65,8 @@ func TestTheFirstMessageIsTheCrewLineThenAnEmptyLineThenTheFirstPrompt(t *testin
 
 			w.run()
 
-			equal(t, "the first message", w.sessions.starts[0].Message, each.message)
-			equal(t, "the secret the adapter masks", w.sessions.starts[0].Secret, "secret-1")
+			equal(t, "the message sent into the session the start named", w.sessions.crewMessageOf("cse_1"), each.message)
+			equal(t, "the messages sent to crew it", len(w.sessions.crewMessages), 1)
 		})
 	}
 }
@@ -91,6 +100,12 @@ func TestTheSecretIsInNoLogLineAndNotInTheState(t *testing.T) {
 	w.registers("shp_1", "cse_1")
 	w.run()
 
+	equal(t, "the message that holds the secret, given on standard input", strings.Contains(w.sessions.crewMessageOf("cse_1"), " secret-1 "), true)
+	for _, start := range w.sessions.starts {
+		if strings.Contains(start.Message, "secret-1") {
+			t.Errorf("a start's first message, a word of a command line, holds the secret: %s", start.Message)
+		}
+	}
 	for _, line := range w.logged {
 		if strings.Contains(line, "secret-1") {
 			t.Errorf("a log line holds the secret: %s", line)
@@ -105,21 +120,88 @@ func TestTheSecretIsInNoLogLineAndNotInTheState(t *testing.T) {
 	}
 }
 
-func TestAProcessThatEndedBeforeItLearnedTheSessionTakesItFromTheShipsReportAndStartsNoSecondSession(t *testing.T) {
+// Scenario 5, as far as it holds for a session that registers on its second message: no second session is started.
+func TestAProcessThatEndedBeforeItKeptTheSessionSendsNoCrewLineAndStartsNoSecondSession(t *testing.T) {
 	w := aWorld(t)
 	w.sessions.isSilent = true
 	w.assign(aRequest("shp_1"))
 	w.run()
-	equal(t, "the session it knows before the ship reports", w.entry("shp_1").SessionID, "")
+	equal(t, "the session it knows", w.entry("shp_1").SessionID, "")
 
 	w.startProcess()
-	w.run()
-	w.registers("shp_1", "cse_41")
-	w.run()
+	w.runs(time.Minute)
 
 	equal(t, "the starts asked", len(w.sessions.starts), 1)
-	equal(t, "the session it keeps", w.entry("shp_1").SessionID, "cse_41")
+	equal(t, "the messages sent to crew a session it cannot name", len(w.sessions.crewMessages), 0)
+	equal(t, "the secrets asked", w.fleet.secrets, 0)
+	equal(t, "the entry's status", w.entry("shp_1").Status, StatusCrewing)
+
+	w.after(10 * time.Minute)
+	w.run()
+	equal(t, "given back", w.fleet.givenBack, []givenBack{{"shp_1", 1, "the cloud session did not register within 10 minutes"}})
+}
+
+func TestACrewLineTheClaudeProgramRefusesGoesInAgainOnTheNextPassWithANewSecret(t *testing.T) {
+	w := aWorld(t)
+	w.sessions.sendFailures = []error{&cloudsession.Refusal{Reason: "Error: the session is still starting"}}
+	w.assign(aRequest("shp_1"))
+
+	w.run()
+	equal(t, "the messages sent to crew it after the first pass", w.sessions.crewMessages, []sentLine{{"cse_1", "/aeolus-fleet:crew https://fleet.example shp_1 secret-1 --wake-by trierarch\n\nBuild the page"}})
+	equal(t, "the message the session took", w.sessions.crewMessageOf("cse_1"), "")
+
+	w.run()
+	equal(t, "the message the session took on the next pass", w.sessions.crewMessageOf("cse_1"), "/aeolus-fleet:crew https://fleet.example shp_1 secret-2 --wake-by trierarch\n\nBuild the page")
+	equal(t, "the starts asked", len(w.sessions.starts), 1)
+
+	w.runs(time.Minute)
+	equal(t, "the messages sent to crew it in all", len(w.sessions.crewMessages), 2)
+
+	w.registers("shp_1", "cse_1")
+	w.run()
 	equal(t, "the entry's status", w.entry("shp_1").Status, StatusRunning)
+}
+
+func TestACrewLineWhoseOutcomeIsNotKnownIsNotSentASecondTime(t *testing.T) {
+	w := aWorld(t)
+	w.sessions.sendFailures = []error{errUnknownOutcome}
+	w.assign(aRequest("shp_1"))
+
+	w.runs(time.Minute)
+
+	equal(t, "the messages sent to crew it", len(w.sessions.crewMessages), 1)
+	equal(t, "the starts asked", len(w.sessions.starts), 1)
+	equal(t, "the entry's status", w.entry("shp_1").Status, StatusCrewing)
+}
+
+func TestTheSecretOfACrewLineIsInNoLogLineWhenItCouldNotBeSent(t *testing.T) {
+	w := aWorld(t)
+	w.sessions.sendFailures = []error{&cloudsession.Refusal{Reason: "could not send /aeolus-fleet:crew https://fleet.example shp_1 secret-1 --wake-by trierarch"}}
+	w.assign(aRequest("shp_1"))
+
+	w.run()
+
+	equal(t, "the messages sent to crew it", len(w.sessions.crewMessages), 1)
+	for _, line := range w.logged {
+		if strings.Contains(line, "secret-1") {
+			t.Errorf("a log line holds the secret: %s", line)
+		}
+	}
+}
+
+func TestASessionThatDoesNotTakeItsCrewLineWithinTenMinutesIsGivenBack(t *testing.T) {
+	w := aWorld(t)
+	w.sessions.sendFailure = &cloudsession.Refusal{Reason: "Error: session not found"}
+	w.assign(aRequest("shp_1"))
+
+	w.run()
+	w.after(10 * time.Minute)
+	w.run()
+
+	equal(t, "given back", w.fleet.givenBack, []givenBack{{"shp_1", 1, "the cloud session did not register within 10 minutes"}})
+	if len(w.fleet.toldOwner) != 1 || !strings.Contains(w.fleet.toldOwner[0].Text, " Session: https://claude.ai/code/session_1. ") {
+		t.Errorf("the owner is told %v, want one message with the session's link", w.fleet.toldOwner)
+	}
 }
 
 func TestAStartWhoseOutcomeIsNotKnownIsNotAskedASecondTime(t *testing.T) {

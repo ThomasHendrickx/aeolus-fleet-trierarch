@@ -209,7 +209,7 @@ func TestARequestWrittenAgainIsCrewedInANewSessionAndTheSessionBeforeToldItIsRel
 		t.Fatalf("%d sessions were started, want 2", len(w.sessions.starts))
 	}
 	equal(t, "the clone checked out for the new session", w.repositories.checkouts[1], checkout{"website", "release/2"})
-	equal(t, "the new session's first message", w.sessions.starts[1].Message, "/aeolus-fleet:crew https://fleet.example shp_1 secret-2 --wake-by trierarch\n\nShip release 2")
+	equal(t, "the new session's crew message", w.sessions.crewMessageOf("cse_2"), "/aeolus-fleet:crew https://fleet.example shp_1 secret-2 --wake-by trierarch\n\nShip release 2")
 	equal(t, "the lines sent into the session before", w.sessions.sentInto(session), []string{releaseOfShip1})
 	equal(t, "the statuses written", w.fleet.statuses["shp_1"], []string{"crewing", "running", "crewing"})
 
@@ -238,6 +238,19 @@ func TestTheSessionBeforeIsNotTakenForTheNewOneWhileTheShipsReportStillStatesIt(
 	w.run()
 	equal(t, "the session it keeps", w.entry("shp_1").SessionID, "cse_2")
 	equal(t, "the entry's status", w.entry("shp_1").Status, StatusRunning)
+}
+
+func TestTheSessionBeforeIsNotTakenForTheNewOneInWhateverFormTheReportStatesIt(t *testing.T) {
+	w := aWorld(t)
+	w.crewed("shp_1")
+	w.writtenAgain("shp_1", func(*reconciler.Request) {})
+	w.run()
+
+	// The new session registered; the report still states the session before, as its VM names it.
+	w.registers("shp_1", "session_1")
+	w.run()
+
+	equal(t, "the entry's status while the report states the session before", w.entry("shp_1").Status, StatusCrewing)
 }
 
 func TestARequestWrittenAgainHasAFreshBudgetOfNewCrews(t *testing.T) {
@@ -320,7 +333,7 @@ func TestAShipReleasedElsewhereIsCrewedAgainInANewSession(t *testing.T) {
 	if len(w.sessions.starts) != 2 {
 		t.Fatalf("%d sessions were started, want 2", len(w.sessions.starts))
 	}
-	equal(t, "the new session's first message", w.sessions.starts[1].Message, "/aeolus-fleet:crew https://fleet.example shp_1 secret-2 --wake-by trierarch\n\nBuild the page")
+	equal(t, "the new session's crew message", w.sessions.crewMessageOf("cse_2"), "/aeolus-fleet:crew https://fleet.example shp_1 secret-2 --wake-by trierarch\n\nBuild the page")
 	equal(t, "the lines sent into the session before", w.sessions.sentInto(session), []string{releaseOfShip1})
 	equal(t, "the statuses written", w.fleet.statuses["shp_1"], []string{"crewing", "running", "crewing"})
 	equal(t, "the new crews asked of a ship that awaits crew", len(w.fleet.recrewed), 0)
@@ -426,17 +439,17 @@ func TestAShipCrewedByAnotherCrewIsLeftAlone(t *testing.T) {
 	equal(t, "the new crews asked", len(w.fleet.recrewed), 0)
 }
 
-func TestTheSessionTheShipsReportStatesIsTheOneItWakes(t *testing.T) {
+func TestTheSessionTheStartNamedIsTheOneItWakesInWhateverFormTheShipsReportStatesIt(t *testing.T) {
 	w := aWorld(t)
-	w.crewed("shp_1")
-	w.fleet.ships["shp_1"].SessionID = "cse_77"
+	session := w.crewed("shp_1")
+	w.fleet.ships["shp_1"].SessionID = "session_1"
 	w.waits("shp_1", 1)
 
 	w.run()
 
-	equal(t, "the lines sent into the session the report states", w.sessions.sentInto("cse_77"), []string{wakeOfShip1})
-	equal(t, "the session it keeps", w.entry("shp_1").SessionID, "cse_77")
-	equal(t, "the session's link", w.entry("shp_1").SessionLink, "https://claude.ai/code/session_77")
+	equal(t, "the lines sent into the session the start named", w.sessions.sentInto(session), []string{wakeOfShip1})
+	equal(t, "the lines sent into the session as the report states it", w.sessions.sentInto("session_1"), []string{})
+	equal(t, "the session it keeps", w.entry("shp_1").SessionID, session)
 }
 
 func TestAWakeThatCouldNotBeSentIsOutAllTheSame(t *testing.T) {

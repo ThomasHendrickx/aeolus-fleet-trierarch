@@ -169,18 +169,25 @@ type sentLine struct {
 	Text      string
 }
 
-// fakeSessions is Claude Code cloud as the claude program reaches it, in memory: the starts it was asked and the lines sent
-// into its sessions.
+// fakeSessions is Claude Code cloud as the claude program reaches it, in memory: the starts it was asked, the message that
+// crews each new session, and the lines sent into its sessions after that.
 type fakeSessions struct {
 	isSignedIn  bool
 	signInReads int
 	starts      []cloudsession.Start
-	sent        []sentLine
+	// crewMessages are the messages sent to crew a new session, each time one was sent: the crew line, then the first prompt.
+	crewMessages []sentLine
+	// sent are the lines sent into sessions that got their crew message.
+	sent []sentLine
+	// isCrewed is whether the session took its crew message.
+	isCrewed map[string]bool
 	// startFailures are the failures of the next starts, in order: nil starts a session.
 	startFailures []error
 	// isSilent answers a start with no session id.
-	isSilent    bool
-	sendFailure error
+	isSilent bool
+	// sendFailures are the failures of the next sends, in order: nil sends the line. sendFailure fails every send after them.
+	sendFailures []error
+	sendFailure  error
 }
 
 func (s *fakeSessions) SignedIn(context.Context) (bool, error) {
@@ -205,11 +212,39 @@ func (s *fakeSessions) Start(_ context.Context, start cloudsession.Start) (cloud
 }
 
 func (s *fakeSessions) Send(_ context.Context, sessionID string, text string) (cloudsession.Session, error) {
-	s.sent = append(s.sent, sentLine{sessionID, text})
-	if s.sendFailure != nil {
-		return cloudsession.Session{}, s.sendFailure
+	isCrewMessage := !s.isCrewed[sessionID] && strings.HasPrefix(text, "/aeolus-fleet:crew ")
+	if isCrewMessage {
+		s.crewMessages = append(s.crewMessages, sentLine{sessionID, text})
+	} else {
+		s.sent = append(s.sent, sentLine{sessionID, text})
+	}
+	failure := s.sendFailure
+	if len(s.sendFailures) > 0 {
+		failure, s.sendFailures = s.sendFailures[0], s.sendFailures[1:]
+	}
+	if failure != nil {
+		return cloudsession.Session{}, failure
+	}
+	if isCrewMessage {
+		if s.isCrewed == nil {
+			s.isCrewed = map[string]bool{}
+		}
+		s.isCrewed[sessionID] = true
 	}
 	return cloudsession.Session{ID: sessionID, Link: cloudsession.LinkOf(sessionID)}, nil
+}
+
+// crewMessageOf is the message the session took as its crew message; none when it took none.
+func (s *fakeSessions) crewMessageOf(sessionID string) string {
+	if !s.isCrewed[sessionID] {
+		return ""
+	}
+	for index := len(s.crewMessages) - 1; index >= 0; index-- {
+		if s.crewMessages[index].SessionID == sessionID {
+			return s.crewMessages[index].Text
+		}
+	}
+	return ""
 }
 
 // lastSessionID is the id of the session the last start made.
