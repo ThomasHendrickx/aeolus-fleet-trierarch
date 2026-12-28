@@ -217,6 +217,16 @@ func (s *fakeSessions) lastSessionID() string {
 	return fmt.Sprintf("cse_%d", len(s.starts))
 }
 
+func (s *fakeSessions) sentInto(sessionID string) []string {
+	lines := []string{}
+	for _, each := range s.sent {
+		if each.SessionID == sessionID {
+			lines = append(lines, each.Text)
+		}
+	}
+	return lines
+}
+
 type checkout struct {
 	Repository string
 	Ref        string
@@ -357,6 +367,32 @@ func (w *world) crewed(shipID string, change ...func(*reconciler.Request)) strin
 		w.t.Fatalf("%s is %s after its session registered, want running", shipID, status)
 	}
 	return sessionID
+}
+
+// waits is how many deliveries wait for the ship, none held by its crew.
+func (w *world) waits(shipID string, waiting int) {
+	w.fleet.ships[shipID].OpenDeliveries, w.fleet.ships[shipID].InFlightDeliveries = waiting, 0
+}
+
+// seen is the ship's session calling the fleet now.
+func (w *world) seen(shipID string) {
+	w.fleet.ships[shipID].LastSeenAt = w.now
+}
+
+// writtenAgain is the request written again by its requester: a new settings version.
+func (w *world) writtenAgain(shipID string, change func(*reconciler.Request)) {
+	for index := range w.fleet.requests {
+		if w.fleet.requests[index].ShipID == shipID {
+			w.fleet.requests[index].SettingsVersion++
+			change(&w.fleet.requests[index])
+		}
+	}
+}
+
+// removed is the request removed by its requester: it stays listed as releasing until the release is confirmed.
+func (w *world) removed(shipID string) {
+	releasing := StatusReleasing
+	w.writtenAgain(shipID, func(r *reconciler.Request) { r.SettingsVersion--; r.Status = &releasing })
 }
 
 func (w *world) state() State {
