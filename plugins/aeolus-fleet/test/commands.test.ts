@@ -80,6 +80,14 @@ describe('/aeolus-fleet:wake', () => {
   });
 });
 
+describe('where the trierarch wakes the session', () => {
+  it('has /aeolus-fleet:wake and /aeolus-fleet:watch start no watcher', () => {
+    for (const name of ['wake', 'watch']) {
+      expect(command(name)).toContain('says `wakes: the trierarch`, start no watcher');
+    }
+  });
+});
+
 describe('/aeolus-fleet:ship', () => {
   it('is answered by aeolus-status.sh, shown as it prints it, not by the model', () => {
     expect(command('ship')).toContain('"${CLAUDE_PLUGIN_ROOT}/scripts/aeolus-status.sh"');
