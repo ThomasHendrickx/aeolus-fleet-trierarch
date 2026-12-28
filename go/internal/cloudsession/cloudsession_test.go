@@ -101,20 +101,41 @@ func TestVersionIsTheClaudeProgramsOwn(t *testing.T) {
 	}
 }
 
-const firstMessage = "/aeolus-fleet:crew https://fleet.example shp_01m473j7hp3x6gha0gzs1mnf88 secret-not-real-7f3a --wake-by trierarch\n\nReview the open pull requests."
+const startMessage = "aeolus: this session is started to crew scout-1. Its crew line comes in the next message. End your turn and wait for it."
 
-func TestStartGivesTheFirstMessageOnStandardInputInTheRepositorysFolder(t *testing.T) {
-	program, record := standIn(t, `echo 'Created cloud session.'; echo 'Session ID: session_01HJKLMNOPQRSTUVWXYZ'; echo 'View: https://claude.ai/code/session_01HJKLMNOPQRSTUVWXYZ?from=cli&m=0'`)
+// terminalStandIn writes a claude program that refuses unless it runs in a terminal, as the start of a cloud session does. In
+// one it records its run (its words, its folder, its environment and the size of its terminal) and runs the script given. It
+// reads no standard input: nothing is typed into its terminal.
+func terminalStandIn(t *testing.T, script string) (program string, record string) {
+	t.Helper()
 	folder := t.TempDir()
-	session, err := Program{Name: program}.Start(context.Background(), Start{Folder: folder, Message: firstMessage})
+	record = filepath.Join(folder, "record")
+	if err := os.Mkdir(record, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	program = filepath.Join(folder, "claude")
+	text := "#!/bin/sh\n" +
+		"if ! [ -t 0 ] || ! [ -t 1 ]; then echo 'Error: a cloud session is started from a terminal.' >&2; exit 1; fi\n" +
+		"printf '%s\\n' \"$@\" > '" + record + "/words'\n" +
+		"pwd > '" + record + "/folder'\n" +
+		"env > '" + record + "/environment'\n" +
+		"stty size > '" + record + "/terminal'\n" +
+		script + "\n"
+	if err := os.WriteFile(program, []byte(text), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return program, record
+}
+
+func TestStartRunsInATerminalOfItsOwnWithTheFirstMessageAsItsLastWord(t *testing.T) {
+	program, record := terminalStandIn(t, `echo 'Created cloud session.'; echo 'View: https://claude.ai/code/session_01HJKLMNOPQRSTUVWXYZ?from=cli&m=0'`)
+	folder := t.TempDir()
+	session, err := Program{Name: program}.Start(context.Background(), Start{Folder: folder, Message: startMessage})
 	if err != nil {
 		t.Fatalf("Start() failed: %v", err)
 	}
-	if got := recorded(t, record, "input"); got != firstMessage {
-		t.Errorf("Start() gave standard input %q, want the first message %q", got, firstMessage)
-	}
-	if words := wordsOf(t, record); strings.Join(words, " ") != "--cloud" {
-		t.Errorf("Start() ran claude %v, want --cloud", words)
+	if words := wordsOf(t, record); len(words) != 2 || words[0] != "--cloud" || words[1] != startMessage {
+		t.Errorf("Start() ran claude %q, want --cloud and the first message", words)
 	}
 	resolved, err := filepath.EvalSymlinks(folder)
 	if err != nil {
@@ -129,32 +150,69 @@ func TestStartGivesTheFirstMessageOnStandardInputInTheRepositorysFolder(t *testi
 	}
 }
 
-// Scenario 2: the secret is on no command line, in no file and in no log line.
-func TestStartKeepsTheSecretOffTheCommandLineAndOutOfTheEnvironment(t *testing.T) {
-	program, record := standIn(t, `echo started`)
-	if _, err := (Program{Name: program}).Start(context.Background(), Start{Folder: t.TempDir(), Environment: "aeolus", Message: firstMessage, Secret: "secret-not-real-7f3a"}); err != nil {
+func TestStartReadsTheSessionFromLinesATerminalColours(t *testing.T) {
+	program, _ := terminalStandIn(t, `printf '\033[1mCreated cloud session\033[0m \033[36msession_01HJKLMNOPQRSTUVWXYZ\033[0m\r\n'`)
+	session, err := Program{Name: program}.Start(context.Background(), Start{Folder: t.TempDir(), Message: startMessage})
+	if err != nil {
 		t.Fatalf("Start() failed: %v", err)
 	}
-	for _, name := range []string{"words", "environment"} {
-		if strings.Contains(recorded(t, record, name), "secret-not-real-7f3a") {
-			t.Errorf("Start() put the secret in the program's %s", name)
-		}
+	if session.ID != "session_01HJKLMNOPQRSTUVWXYZ" {
+		t.Errorf("Start() = session %q, want session_01HJKLMNOPQRSTUVWXYZ", session.ID)
 	}
 }
 
-func TestStartNamesTheCloudEnvironmentWhenOneIsConfigured(t *testing.T) {
-	program, record := standIn(t, `echo started`)
-	if _, err := (Program{Name: program}).Start(context.Background(), Start{Folder: t.TempDir(), Environment: "aeolus-ships", Message: firstMessage}); err != nil {
+func TestStartGivesATerminalWideEnoughThatNoLineIsWrapped(t *testing.T) {
+	program, record := terminalStandIn(t, `echo started`)
+	if _, err := (Program{Name: program}).Start(context.Background(), Start{Folder: t.TempDir(), Message: startMessage}); err != nil {
 		t.Fatalf("Start() failed: %v", err)
 	}
-	if words := wordsOf(t, record); strings.Join(words, " ") != "--cloud --environment aeolus-ships" {
-		t.Errorf("Start() ran claude %v, want --cloud --environment aeolus-ships", words)
+	if got := strings.TrimSpace(recorded(t, record, "terminal")); got != "50 250" {
+		t.Errorf("Start() gave a terminal of %q rows and columns, want 50 250", got)
+	}
+}
+
+func TestStartNamesATerminalTypeWhereTheEnvironmentHasNone(t *testing.T) {
+	cases := []struct {
+		name    string
+		environ []string
+		want    string
+	}{
+		{"a service's environment, which names none", []string{"PATH=" + os.Getenv("PATH")}, "TERM=xterm-256color"},
+		{"an environment that names one", []string{"PATH=" + os.Getenv("PATH"), "TERM=screen"}, "TERM=screen"},
+	}
+	for _, each := range cases {
+		t.Run(each.name, func(t *testing.T) {
+			program, record := terminalStandIn(t, `echo started`)
+			if _, err := (Program{Name: program, Environ: each.environ}).Start(context.Background(), Start{Folder: t.TempDir(), Message: startMessage}); err != nil {
+				t.Fatalf("Start() failed: %v", err)
+			}
+			var terms []string
+			for _, line := range strings.Split(recorded(t, record, "environment"), "\n") {
+				if strings.HasPrefix(line, "TERM=") {
+					terms = append(terms, line)
+				}
+			}
+			if len(terms) != 1 || terms[0] != each.want {
+				t.Errorf("Start() ran the program with %v, want %s", terms, each.want)
+			}
+		})
+	}
+}
+
+func TestStartNamesTheCloudEnvironmentInItsSettings(t *testing.T) {
+	program, record := terminalStandIn(t, `echo started`)
+	if _, err := (Program{Name: program}).Start(context.Background(), Start{Folder: t.TempDir(), Environment: "env_01ABCDEFGHJKMNPQRSTVWXYZ", Message: startMessage}); err != nil {
+		t.Fatalf("Start() failed: %v", err)
+	}
+	want := []string{"--settings", `{"remote":{"defaultEnvironmentId":"env_01ABCDEFGHJKMNPQRSTVWXYZ"}}`, "--cloud", startMessage}
+	if words := wordsOf(t, record); strings.Join(words, "\n") != strings.Join(want, "\n") {
+		t.Errorf("Start() ran claude %q, want %q", words, want)
 	}
 }
 
 func TestStartAnswersNoSessionIDWhenTheProgramSaysNone(t *testing.T) {
-	program, _ := standIn(t, `echo 'The task runs in the cloud.'`)
-	session, err := Program{Name: program}.Start(context.Background(), Start{Folder: t.TempDir(), Message: firstMessage})
+	program, _ := terminalStandIn(t, `echo 'The task runs in the cloud.'`)
+	session, err := Program{Name: program}.Start(context.Background(), Start{Folder: t.TempDir(), Message: startMessage})
 	if err != nil {
 		t.Fatalf("Start() failed: %v", err)
 	}
@@ -163,9 +221,9 @@ func TestStartAnswersNoSessionIDWhenTheProgramSaysNone(t *testing.T) {
 	}
 }
 
-func TestStartRefusedAnswersTheProgramsLastLine(t *testing.T) {
-	program, _ := standIn(t, `echo 'Checking the repository...' >&2; echo 'Error: You have reached your cloud session limit.' >&2; exit 1`)
-	_, err := Program{Name: program}.Start(context.Background(), Start{Folder: t.TempDir(), Message: firstMessage})
+func TestStartRefusedAnswersTheProgramsLastLineAsPlainText(t *testing.T) {
+	program, _ := terminalStandIn(t, `echo 'Checking the repository...'; printf '\033[31mError: You have reached your cloud session limit.\033[0m\r\n'; exit 1`)
+	_, err := Program{Name: program}.Start(context.Background(), Start{Folder: t.TempDir(), Message: startMessage})
 	var refusal *Refusal
 	if !errors.As(err, &refusal) {
 		t.Fatalf("Start() = %v, want a refusal", err)
@@ -175,30 +233,10 @@ func TestStartRefusedAnswersTheProgramsLastLine(t *testing.T) {
 	}
 }
 
-func TestStartRefusedMasksTheSecretInTheProgramsLastLine(t *testing.T) {
-	program, record := standIn(t, "echo placeholder")
-	// A program that repeats the line it was given in its refusal.
-	script := "#!/bin/sh\ncat > '" + record + "/input'\necho \"Error: could not take: $(head -n 1 '" + record + "/input')\" >&2\nexit 1\n"
-	if err := os.WriteFile(program, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	_, err := Program{Name: program}.Start(context.Background(), Start{Folder: t.TempDir(), Message: firstMessage, Secret: "secret-not-real-7f3a"})
-	var refusal *Refusal
-	if !errors.As(err, &refusal) {
-		t.Fatalf("Start() = %v, want a refusal", err)
-	}
-	if strings.Contains(refusal.Reason, "secret-not-real-7f3a") || strings.Contains(err.Error(), "secret-not-real-7f3a") {
-		t.Errorf("Start() refused with %q, which holds the secret", refusal.Reason)
-	}
-	if want := "Error: could not take: /aeolus-fleet:crew https://fleet.example shp_01m473j7hp3x6gha0gzs1mnf88 [masked: the starting secret] --wake-by trierarch"; refusal.Reason != want {
-		t.Errorf("Start() refused with %q, want %q", refusal.Reason, want)
-	}
-}
-
 func TestStartEndsAProgramThatDoesNotAnswerInTime(t *testing.T) {
-	program, _ := standIn(t, `sleep 30`)
+	program, _ := terminalStandIn(t, `sleep 30`)
 	started := time.Now()
-	_, err := Program{Name: program, Timeout: 200 * time.Millisecond}.Start(context.Background(), Start{Folder: t.TempDir(), Message: firstMessage})
+	_, err := Program{Name: program, Timeout: 200 * time.Millisecond}.Start(context.Background(), Start{Folder: t.TempDir(), Message: startMessage})
 	if err == nil {
 		t.Fatal("Start() answered for a program that never ended, want an error")
 	}
@@ -227,6 +265,23 @@ func TestSendPutsTheLineIntoTheSessionFromStandardInput(t *testing.T) {
 	want := Session{ID: "session_01HJKLMNOPQRSTUVWXYZ", Link: "https://claude.ai/code/session_01HJKLMNOPQRSTUVWXYZ"}
 	if session != want {
 		t.Errorf("Send() = %+v, want %+v", session, want)
+	}
+}
+
+// Scenario 2: the secret is on no command line, in no file and in no log line.
+func TestSendKeepsTheSecretOfACrewLineOffTheCommandLineAndOutOfTheEnvironment(t *testing.T) {
+	program, record := standIn(t, `echo '{"ok":true}'`)
+	message := "/aeolus-fleet:crew https://fleet.example shp_01m473j7hp3x6gha0gzs1mnf88 secret-not-real-7f3a --wake-by trierarch\n\nReview the open pull requests."
+	if _, err := (Program{Name: program}).Send(context.Background(), "session_01HJKLMNOPQRSTUVWXYZ", message); err != nil {
+		t.Fatalf("Send() failed: %v", err)
+	}
+	if got := recorded(t, record, "input"); got != message {
+		t.Errorf("Send() gave standard input %q, want the message %q", got, message)
+	}
+	for _, name := range []string{"words", "environment"} {
+		if strings.Contains(recorded(t, record, name), "secret-not-real-7f3a") {
+			t.Errorf("Send() put the secret in the program's %s", name)
+		}
 	}
 }
 
