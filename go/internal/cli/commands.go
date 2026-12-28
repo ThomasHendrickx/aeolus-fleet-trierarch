@@ -23,8 +23,10 @@ type Listed struct {
 	Workspace string `json:"workspace"`
 	Folder    string `json:"folder,omitempty"`
 	Since     string `json:"since"`
-	// Restarts is how often its session exited within the restart window.
+	// Restarts is how often its session exited within the restart window; for a cloud ship, the new crews given in it.
 	Restarts int `json:"restarts"`
+	// Session is a cloud ship's session on claude.ai, once known; none for a ship crewed on this computer.
+	Session string `json:"session,omitempty"`
 }
 
 // list is the ships the trierarch crews, from its saved state.
@@ -49,6 +51,11 @@ func list(at paths.Paths, look style.Style) (answer, error) {
 		}
 		listed = append(listed, Listed{ShipID: entry.ShipID, State: entry.State, Harness: entry.Harness, Workspace: workspace, Folder: entry.Folder, Since: entry.Since, Restarts: len(entry.Exits)})
 	}
+	cloudShips, err := cloudListed(at)
+	if err != nil {
+		return answer{}, err
+	}
+	listed = append(listed, cloudShips...)
 	slices.SortFunc(listed, func(a, b Listed) int { return strings.Compare(a.ShipID, b.ShipID) })
 	if len(listed) == 0 {
 		return answer{data: listed, text: "No ship is crewed here."}, nil
@@ -56,6 +63,13 @@ func list(at paths.Paths, look style.Style) (answer, error) {
 	rows := [][]string{{"SHIP", "STATE", "HARNESS", "WORKSPACE", "SINCE", "RESTARTS"}}
 	for _, each := range listed {
 		rows = append(rows, []string{each.ShipID, each.State, each.Harness, each.Workspace, each.Since, fmt.Sprint(each.Restarts)})
+	}
+	// A cloud ship's session is on claude.ai: the list says where, in a column only a computer with cloud ships has.
+	if len(cloudShips) > 0 {
+		rows[0] = append(rows[0], "SESSION")
+		for index, each := range listed {
+			rows[index+1] = append(rows[index+1], each.Session)
+		}
 	}
 	widths := make([]int, len(rows[0]))
 	for _, row := range rows {
@@ -79,7 +93,7 @@ func list(at paths.Paths, look style.Style) (answer, error) {
 			}
 			cells = append(cells, toned)
 		}
-		lines = append(lines, strings.Join(cells, "  "))
+		lines = append(lines, strings.TrimRight(strings.Join(cells, "  "), " "))
 	}
 	return answer{data: listed, text: strings.Join(lines, "\n")}, nil
 }

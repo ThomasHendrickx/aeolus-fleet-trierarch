@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/cloud"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/config"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/container"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/crew"
@@ -137,12 +138,25 @@ type Machine struct {
 	// Stdin is what guard check reads its tool call from; Stderr is where it writes a refusal.
 	Stdin  io.ReadCloser
 	Stderr io.Writer
+	// CloudSignedIn is whether the claude program is signed in to claude.ai, as init --cloud says it; not said when nil.
+	CloudSignedIn func() (bool, error)
+	// NewCloudPass is one pass of the cloud trierarch, with the crew file and the configuration, and its text, the cloud process read.
+	NewCloudPass func(at paths.Paths, kept crew.File, configuration cloud.Configuration, configurationFile string) (func(ctx context.Context) error, error)
+	// CloudTrusted keeps the trusted repositories the trierarch plugin's ship sends the cloud trierarch; none when nil.
+	CloudTrusted func(at paths.Paths) receiving.Keeper
+	// StartCloud starts the cloud trierarch's process, which run keeps; run keeps none when nil.
+	StartCloud func() (CloudProcess, error)
+	// ParentGone is closed when the process that keeps the cloud process ended; nil when none keeps it.
+	ParentGone <-chan struct{}
 }
 
 const usage = `Usage: aeolus-trierarch <command>
 
   init --fleet-url <url> --ship-id <id> --secret-stdin [--plugin-ship-id <id>] [--harnesses <list>] [--unattended <list>] [--repositories <list> | --repositories-in <folder> | --no-repositories] [--clone-into <folder>] [--folder <name> <path>]... [--no-folders] [--max-ships <n>] [--max-running <n>] [--service yes|no] [--yes]
                  set this machine up from the trierarch plugin's setup line
+  init --cloud --fleet-url <url> --ship-id <id> --secret-stdin [--plugin-ship-id <id>] [--max-ships <n>] [--service yes|no]
+                 set a cloud trierarch up from the setup line of a machine of its own: it crews ships on
+                 Claude Code cloud with the claude.ai login of this computer's user
   status         how the trierarch stands on this machine
   status <ship>  one ship, by its name or id: its session, turn, activity, processes,
                  inbox, last lines and last end, on this machine only
@@ -169,6 +183,7 @@ const usage = `Usage: aeolus-trierarch <command>
   start, stop, restart
                  drive the service; the sessions keep running
   run            what the service runs
+  cloud          what run keeps beside itself on a computer with a cloud trierarch
   uninstall      remove the service and stop every session
   upgrade [version]
                  take that version, or the latest, from its GitHub Release, checked against its
@@ -181,7 +196,7 @@ const usage = `Usage: aeolus-trierarch <command>
   --config <path> the configuration (AEOLUS_TRIERARCH_CONFIG)`
 
 var valueFlags = []string{"--fleet-url", "--ship-id", "--plugin-ship-id", "--config", "--default", "--ship", "--harness", "--lines", "--harnesses", "--unattended", "--max-ships", "--max-running", "--repositories", "--repositories-in", "--clone-into", "--service"}
-var switchFlags = []string{"--json", "--help", "--yes", "--version", "--api-key", "--remove-key", "--check", "--no-load", "--follow", "--no-repositories", "--no-folders", "--secret-stdin"}
+var switchFlags = []string{"--json", "--help", "--yes", "--version", "--api-key", "--remove-key", "--check", "--no-load", "--follow", "--no-repositories", "--no-folders", "--secret-stdin", "--cloud"}
 
 type parsed struct {
 	words    []string
@@ -294,6 +309,9 @@ func Main(args []string, machine Machine) (string, int) {
 				}
 				secret = strings.TrimSpace(secret)
 			}
+			if command.switches["--cloud"] {
+				return cloudInit(at, machine, command, secret)
+			}
 			report, err := Init{
 				HomeDirectory:         machine.HomeDirectory,
 				Program:               machine.Program,
@@ -362,6 +380,9 @@ func Main(args []string, machine Machine) (string, int) {
 		},
 		"run": func() (answer, error) {
 			return run(at, machine)
+		},
+		"cloud": func() (answer, error) {
+			return cloudRun(at, machine)
 		},
 		"list": func() (answer, error) {
 			return list(at, look)
@@ -517,6 +538,9 @@ func mustJSON(value any) string {
 func run(at paths.Paths, machine Machine) (answer, error) {
 	kept, err := crew.Read(at.CrewToken)
 	if err != nil {
+		if _, cloudErr := os.Stat(at.Cloud.CrewToken); cloudErr == nil {
+			return runCloudAlone(at, machine)
+		}
 		return answer{}, err
 	}
 	configuration, err := config.Load(at.Config)
@@ -583,7 +607,9 @@ func run(at paths.Paths, machine Machine) (answer, error) {
 	if after == nil {
 		after = time.After
 	}
+	cloudProcess := cloudKeeper{at: at, machine: machine}
 	for {
+		cloudProcess.keep()
 		if err := pass(stopped, isKeyCutOff.Load()); err != nil {
 			machine.Log("the pass failed: " + err.Error())
 		}
@@ -592,6 +618,7 @@ func run(at paths.Paths, machine Machine) (answer, error) {
 			// The stop ends a receive the fleet still holds at once: a service manager that stops the trierarch sees it gone in a moment.
 			done()
 			<-received
+			cloudProcess.stop()
 			return answer{data: map[string]bool{"stopped": true}, text: "aeolus-trierarch stopped."}, nil
 		case <-after(machine.PassEvery):
 		}

@@ -490,7 +490,7 @@ func TestStatusShowsTheCloudProcessAndEachCloudShipWithItsSessionsLink(t *testin
 	}
 	for _, want := range []string{
 		"Claude Code cloud: runs as pid 77, 1 of 10 ships",
-		"Cloud fleet: " + fleetURL + " (" + cloudShipID + "), lease valid",
+		"Cloud fleet: " + fleetURL + ", the lease of " + cloudShipID + " is valid",
 		"Cloud ship: scout (" + otherShipID + "): running, https://claude.ai/code/session_1",
 	} {
 		if !strings.Contains(output, want) {
@@ -565,7 +565,7 @@ func TestListShowsTheCloudShipsWithTheirSessions(t *testing.T) {
 
 	output, code := Main([]string{"list"}, machine)
 
-	want := "SHIP                            STATE       HARNESS            WORKSPACE                                SINCE                     RESTARTS  SESSION\n" +
+	want := "SHIP                            STATE       HARNESS            WORKSPACE                              SINCE                     RESTARTS  SESSION\n" +
 		otherShipID + "  restarting  claude-code-cloud  repositories website at feature/login  2026-10-06T06:00:00.000Z  1         https://claude.ai/code/session_1"
 	if code != 0 || output != want {
 		t.Errorf("list answered\n%s\n%d, want\n%s", output, code, want)
