@@ -84,3 +84,30 @@ func hostOf(fleetURL string) string {
 	}
 	return parsed.Host
 }
+
+// wakeLine is the line that wakes a cloud session for its ship: the plugin's hook hands the waiting message into the turn it
+// starts. It holds no secret and no message's content.
+func wakeLine(ship string) string {
+	return fmt.Sprintf("aeolus: a message waits for %s. The plugin hands it into this turn. If none came in, end your turn.", ship)
+}
+
+// releaseLine is the line that tells a cloud session it crews its ship no more.
+func releaseLine(ship string) string {
+	return fmt.Sprintf("aeolus: %s is released and this session no longer crews it. Stop here.", ship)
+}
+
+// crashedMessage is what a ship's owner is told when its budget of new crews is spent.
+func crashedMessage(cloudTrierarch string, ship string, link string) string {
+	return fmt.Sprintf("%s: %s on Claude Code cloud is crashed: 5 new crews within 60 minutes did not hold. Session: %s. What it pushed is kept. Restart crews it again in a new session.", cloudTrierarch, ship, link)
+}
+
+// noNewCrewMessage is what a ship's owner is told when the fleet lets a trierarch give no new crew.
+func noNewCrewMessage(cloudTrierarch string, ship string) string {
+	return fmt.Sprintf("%s: %s on Claude Code cloud needs a new crew (its crew was lost, or its settings changed) and this fleet does not let a trierarch give one. Remove its crew request and make it again.", cloudTrierarch, ship)
+}
+
+// releaseReportReason is why the release report of a cloud ship lists nothing: what its session's VM held is not read.
+const releaseReportReason = "the session ran on Claude Code cloud: its VM is not read"
+
+// maskedSecret stands where a starting secret was in a line that is logged.
+const maskedSecret = "[masked: the starting secret]"

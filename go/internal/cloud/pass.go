@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/cloudsession"
@@ -19,6 +20,8 @@ import (
 const (
 	// RegisterWindow is how long a started cloud session has to register its ship.
 	RegisterWindow = 10 * time.Minute
+	// WakeWindow is how long a wake stays out: a ship not seen through it has lost its crew.
+	WakeWindow = 10 * time.Minute
 	// SignInInterval is how often at most the claude program's sign-in is read.
 	SignInInterval = time.Minute
 )
@@ -35,6 +38,8 @@ type Fleet interface {
 	AssignedRequests() ([]reconciler.Request, error)
 	CloudShip(shipID string) (fleet.CloudShip, error)
 	StartingSecret(shipID string) (string, error)
+	Recrew(shipID string) (string, error)
+	Release(shipID string) error
 	ConfirmRelease(shipID string, report *reconciler.ReleaseReport) error
 	WriteStatus(shipID string, status string, attempt int, startedAt string) error
 	GiveBack(shipID string, settingsVersion int, reason string) (*fleet.Refusal, error)
@@ -87,8 +92,10 @@ type Pass struct {
 	ClaudeVersion string
 	Now           func() time.Time
 	Log           func(line string)
-	// RegisterWindow is how long a started session has to register; RegisterWindow of this package when zero.
+	// RegisterWindow is how long a started session has to register, and WakeWindow how long a wake stays out; those of this
+	// package when zero.
 	RegisterWindow time.Duration
+	WakeWindow     time.Duration
 
 	lastReport   string
 	signInReadAt time.Time
@@ -125,11 +132,11 @@ func (p *Pass) Run(ctx context.Context) error {
 	// A ship held when the pass began has its one step: a request given back in it is not taken up again by the same pass.
 	held := slices.Sorted(maps.Keys(state.Entries))
 	for _, shipID := range held {
-		request, isListed := requested[shipID]
-		if !isListed {
-			continue
+		if request, isListed := requested[shipID]; isListed {
+			state, err = p.step(ctx, state, state.Entries[shipID], request, isSignedIn)
+		} else {
+			state, err = p.forget(ctx, state, state.Entries[shipID])
 		}
-		state, err = p.step(ctx, state, state.Entries[shipID], request)
 		fail(shipID, err)
 	}
 	for _, request := range requests {
@@ -164,6 +171,13 @@ func (p *Pass) registerWindow() time.Duration {
 		return p.RegisterWindow
 	}
 	return RegisterWindow
+}
+
+func (p *Pass) wakeWindow() time.Duration {
+	if p.WakeWindow > 0 {
+		return p.WakeWindow
+	}
+	return WakeWindow
 }
 
 func (p *Pass) stamp() string {
@@ -257,15 +271,39 @@ func (p *Pass) take(ctx context.Context, state State, request reconciler.Request
 	return p.crew(ctx, state, entry, request, "")
 }
 
-// step takes a ship the cloud trierarch holds one step on.
-func (p *Pass) step(ctx context.Context, state State, entry Entry, request reconciler.Request) (State, error) {
+// step takes a ship the cloud trierarch holds one step on. A crashed ship stays as it is until its request is written again or
+// removed.
+func (p *Pass) step(ctx context.Context, state State, entry Entry, request reconciler.Request, isSignedIn bool) (State, error) {
+	if request.Status != nil && *request.Status == StatusReleasing {
+		return p.release(ctx, state, entry)
+	}
+	if request.SettingsVersion != entry.SettingsVersion && request.SettingsVersion != entry.NotApplied {
+		return p.applyNewSettings(ctx, state, entry, request, isSignedIn)
+	}
 	switch {
 	case entry.Status == StatusCrewing && entry.StartAskedAt == "":
 		return p.crew(ctx, state, entry, request, "")
-	case entry.Status == StatusCrewing:
-		return p.awaitRegister(state, entry, request)
+	case entry.Status == StatusRestarting && entry.StartAskedAt == "":
+		return p.giveNewCrew(ctx, state, entry, request)
+	case entry.Status == StatusCrewing || entry.Status == StatusRestarting:
+		return p.awaitRegister(ctx, state, entry, request)
+	case entry.Status == StatusRunning:
+		return p.watch(ctx, state, entry, request)
 	}
 	return state, nil
+}
+
+// shipOf reads the ship; one the fleet holds no more is read as not found, and crewed by nobody.
+func (p *Pass) shipOf(shipID string) (fleet.CloudShip, error) {
+	ship, err := p.Fleet.CloudShip(shipID)
+	var refusal *fleet.Refusal
+	if errors.As(err, &refusal) && refusal.Code == "NOT_FOUND" {
+		return fleet.CloudShip{Status: "notFound"}, nil
+	}
+	if err != nil {
+		return ship, fmt.Errorf("read the ship: %w", err)
+	}
+	return ship, nil
 }
 
 // crew starts the ship's cloud session on its repository, with the first message on standard input. The start is kept as asked
@@ -339,19 +377,25 @@ func (p *Pass) tellStopped(starts *failedstarts.Starts) {
 	}
 }
 
-// awaitRegister waits for the session to register the ship: registered, the ship runs; not registered when the window ends, the
-// request is given back, its owner is told once, and the start counts as failed.
-func (p *Pass) awaitRegister(state State, entry Entry, request reconciler.Request) (State, error) {
-	ship, err := p.Fleet.CloudShip(entry.ShipID)
+// awaitRegister waits for the session to register the ship. Registered, the ship runs. Not registered when the window ends: a
+// first crew is given back, its owner told once and the start counted as failed; a new crew after a lost one did not hold, and
+// the next one is given while the budget lasts.
+func (p *Pass) awaitRegister(ctx context.Context, state State, entry Entry, request reconciler.Request) (State, error) {
+	ship, err := p.shipOf(entry.ShipID)
 	if err != nil {
-		return state, fmt.Errorf("read the ship: %w", err)
+		return state, err
 	}
-	entry.ShipName = ship.Name
-	if ship.Status == "crewed" && ship.CrewedByID == p.Self.ShipID && ship.SessionID != "" {
+	if ship.Name != "" {
+		entry.ShipName = ship.Name
+	}
+	if ship.Status == "crewed" && ship.CrewedByID == p.Self.ShipID && p.statesItsSession(entry, ship) {
 		return p.registered(state, entry, ship)
 	}
 	if p.since(entry.StartAskedAt) < p.registerWindow() {
 		return state, nil
+	}
+	if entry.Status == StatusRestarting {
+		return p.lost(ctx, state, entry, request)
 	}
 	key := fmt.Sprintf("cloud:%s:%d:not-registered", entry.ShipID, entry.SettingsVersion)
 	if err := p.tellOwner(request, entry, key, notRegisteredMessage(p.Self.Name, nameOf(entry), entry.SessionLink, p.Self.FleetURL)); err != nil {
@@ -365,14 +409,22 @@ func (p *Pass) awaitRegister(state State, entry Entry, request reconciler.Reques
 	return state, err
 }
 
+// statesItsSession is whether the crewed ship's report tells which session crews it now. A new session's ship states that
+// session, never the one before, whose report stays until the new one replaced it. A new crew in the same session keeps the
+// session the entry knows.
+func (p *Pass) statesItsSession(entry Entry, ship fleet.CloudShip) bool {
+	if entry.Status == StatusRestarting {
+		return ship.SessionID != "" || entry.SessionID != ""
+	}
+	return ship.SessionID != "" && ship.SessionID != entry.FormerSessionID
+}
+
 // registered keeps the session the ship's own report states, and writes the status running.
 func (p *Pass) registered(state State, entry Entry, ship fleet.CloudShip) (State, error) {
-	if entry.SessionID != ship.SessionID || entry.SessionLink == "" {
-		entry.SessionID, entry.SessionLink = ship.SessionID, cloudsession.LinkOf(ship.SessionID)
-	}
+	entry = withSessionOf(entry, ship)
 	now := p.stamp()
 	entry.Status, entry.Since, entry.StartedAt = StatusRunning, now, now
-	entry.StartAskedAt, entry.StartRefusals = "", 0
+	entry.StartAskedAt, entry.StartRefusals, entry.FormerSessionID = "", 0, ""
 	if err := p.Fleet.WriteStatus(entry.ShipID, StatusRunning, len(entry.NewCrews), entry.StartedAt); err != nil {
 		return state, err
 	}
@@ -419,4 +471,265 @@ func (p *Pass) tellOwner(request reconciler.Request, entry Entry, key string, te
 	}
 	p.Log(fmt.Sprintf("Could not reach %s (%s), the owner of %s (%s): %s: %s; argo is told instead", *request.OwnerName, *request.OwnerShipID, nameOf(entry), entry.ShipID, refusal.Code, refusal.Message))
 	return p.Fleet.ReportToArgo(notices.OwnerUnreachable(text, *request.OwnerName, refusal.Code, refusal.Message), key+":owner-unreachable")
+}
+
+// withSessionOf is the entry with the session the ship's report states, when it states one.
+func withSessionOf(entry Entry, ship fleet.CloudShip) Entry {
+	if ship.SessionID != "" && (ship.SessionID != entry.SessionID || entry.SessionLink == "") {
+		entry.SessionID, entry.SessionLink = ship.SessionID, cloudsession.LinkOf(ship.SessionID)
+	}
+	return entry
+}
+
+// watch looks after a running ship: it wakes its session once when a message waits, and finds a crew that was lost. What waits
+// is what is open and not held by the crew. A wake stays out until what waits drops, which restarts its window, as the plugin's
+// hooks then take one message after the other; when the window ends, a ship the fleet saw since the wake is woken again, and
+// one it did not see has lost its crew. A ship released elsewhere is crewed again, and one another crew holds is left alone.
+func (p *Pass) watch(ctx context.Context, state State, entry Entry, request reconciler.Request) (State, error) {
+	ship, err := p.shipOf(entry.ShipID)
+	if err != nil {
+		return state, err
+	}
+	if ship.Status == "awaitingCrew" {
+		p.Log(fmt.Sprintf("%s (%s): released elsewhere while still assigned; crewing it again in a new cloud session", nameOf(entry), entry.ShipID))
+		return p.crewAfresh(ctx, state, entry, request, "")
+	}
+	if ship.Status != "crewed" || ship.CrewedByID != p.Self.ShipID {
+		return state, nil
+	}
+	known := entry
+	entry = withSessionOf(entry, ship)
+	waiting := ship.OpenDeliveries - ship.InFlightDeliveries
+	switch {
+	case entry.Wake == nil && waiting > 0:
+		return p.wake(ctx, state, entry, waiting)
+	case entry.Wake == nil:
+	case waiting <= 0:
+		entry.Wake = nil
+	case waiting < entry.Wake.Waiting:
+		entry.Wake = &Wake{At: p.stamp(), Waiting: waiting}
+	case p.since(entry.Wake.At) < p.wakeWindow():
+		entry.Wake = &Wake{At: entry.Wake.At, Waiting: waiting}
+	case p.since(entry.Wake.At) > p.Now().Sub(ship.LastSeenAt):
+		return p.wake(ctx, state, entry, waiting)
+	default:
+		p.Log(fmt.Sprintf("%s (%s): not seen by the fleet for %s after its wake, so its crew is lost", nameOf(entry), entry.ShipID, p.wakeWindow()))
+		return p.lost(ctx, state, entry, request)
+	}
+	if entry.SessionID == known.SessionID && isSameWake(entry.Wake, known.Wake) {
+		return state, nil
+	}
+	return p.put(state, entry)
+}
+
+func isSameWake(one *Wake, other *Wake) bool {
+	if one == nil || other == nil {
+		return one == other
+	}
+	return *one == *other
+}
+
+// wake sends the wake line into the ship's session. A wake that could not be sent is out all the same: its window decides what
+// is next, so a session the claude program does not reach is not asked every pass.
+func (p *Pass) wake(ctx context.Context, state State, entry Entry, waiting int) (State, error) {
+	if _, err := p.Sessions.Send(ctx, entry.SessionID, wakeLine(nameOf(entry))); err != nil {
+		p.Log(fmt.Sprintf("%s (%s): the wake line did not go into its cloud session: %v", nameOf(entry), entry.ShipID, err))
+	} else {
+		p.Log(fmt.Sprintf("%s (%s): woken, %d waiting", nameOf(entry), entry.ShipID, waiting))
+	}
+	entry.Wake = &Wake{At: p.stamp(), Waiting: waiting}
+	return p.put(state, entry)
+}
+
+// lost gives a ship whose crew was lost a new crew in the same session, while its budget of new crews lasts: past it the ship
+// is crashed and its owner is told once.
+func (p *Pass) lost(ctx context.Context, state State, entry Entry, request reconciler.Request) (State, error) {
+	entry.NewCrews = slices.DeleteFunc(slices.Clone(entry.NewCrews), func(given string) bool { return p.since(given) >= reconciler.RestartWindow })
+	if len(entry.NewCrews) >= reconciler.RestartBudget {
+		key := fmt.Sprintf("cloud:%s:%d:crashed", entry.ShipID, entry.SettingsVersion)
+		return p.crashed(state, entry, request, key, crashedMessage(p.Self.Name, nameOf(entry), entry.SessionLink))
+	}
+	now := p.stamp()
+	entry.NewCrews = append(entry.NewCrews, now)
+	entry.Status, entry.Since, entry.StartAskedAt, entry.Wake = StatusRestarting, now, "", nil
+	state, err := p.put(state, entry)
+	if err != nil {
+		return state, err
+	}
+	return p.giveNewCrew(ctx, state, entry, request)
+}
+
+// giveNewCrew asks the fleet a new crew for the ship and sends the crew line alone into its session: the conversation is
+// still there, so the first prompt is not given again. A fleet that lets a trierarch give no new crew leaves the ship crashed
+// at once, and its owner is told what to do.
+func (p *Pass) giveNewCrew(ctx context.Context, state State, entry Entry, request reconciler.Request) (State, error) {
+	ship, err := p.shipOf(entry.ShipID)
+	if err != nil {
+		return state, err
+	}
+	var secret string
+	if ship.Status == "crewed" {
+		secret, err = p.Fleet.Recrew(entry.ShipID)
+		if fleet.IsRecrewNotAllowed(err) {
+			key := fmt.Sprintf("cloud:%s:%d:no-new-crew", entry.ShipID, entry.SettingsVersion)
+			return p.crashed(state, entry, request, key, noNewCrewMessage(p.Self.Name, nameOf(entry)))
+		}
+	} else {
+		// The crew before is gone already, as after a new crew that did not register.
+		secret, err = p.Fleet.StartingSecret(entry.ShipID)
+	}
+	if err != nil {
+		return state, fmt.Errorf("ask a new crew: %w", err)
+	}
+	if err := p.Fleet.WriteStatus(entry.ShipID, StatusRestarting, len(entry.NewCrews), ""); err != nil {
+		return state, err
+	}
+	entry.StartAskedAt = p.stamp()
+	if state, err = p.put(state, entry); err != nil {
+		return state, err
+	}
+	if _, err := p.Sessions.Send(ctx, entry.SessionID, crewLine(p.Self.FleetURL, entry.ShipID, secret, request.Settings.Squadron)); err != nil {
+		p.Log(fmt.Sprintf("%s (%s): the crew line of its new crew did not go into its cloud session: %s", nameOf(entry), entry.ShipID, strings.ReplaceAll(err.Error(), secret, maskedSecret)))
+		return state, nil
+	}
+	p.Log(fmt.Sprintf("%s (%s): new crew %d given in its cloud session; waiting for it to register", nameOf(entry), entry.ShipID, len(entry.NewCrews)))
+	return state, nil
+}
+
+// crashed writes the status crashed and tells the ship's owner, once per key.
+func (p *Pass) crashed(state State, entry Entry, request reconciler.Request, key string, text string) (State, error) {
+	if err := p.Fleet.WriteStatus(entry.ShipID, StatusCrashed, len(entry.NewCrews), ""); err != nil {
+		return state, err
+	}
+	if err := p.tellOwner(request, entry, key, text); err != nil {
+		return state, err
+	}
+	entry.Status, entry.Since, entry.StartAskedAt, entry.Wake = StatusCrashed, p.stamp(), "", nil
+	p.Log(fmt.Sprintf("%s (%s): crashed; its owner is told", nameOf(entry), entry.ShipID))
+	return p.put(state, entry)
+}
+
+// applyNewSettings crews a ship whose request was written again: a new crew in a new cloud session, as a first crew, with the
+// new settings and their first prompt, and a fresh budget. Settings the cloud trierarch does not crew give the request back.
+// A fleet that lets a trierarch give no new crew, or does not take the request back, leaves the settings not applied: the
+// ship goes on as it was, and its owner is told once.
+func (p *Pass) applyNewSettings(ctx context.Context, state State, entry Entry, request reconciler.Request, isSignedIn bool) (State, error) {
+	if reason := p.whyNot(request.Settings, isSignedIn); reason != "" {
+		return p.giveNewSettingsBack(ctx, state, entry, request, reason)
+	}
+	ship, err := p.shipOf(entry.ShipID)
+	if err != nil {
+		return state, err
+	}
+	secret := ""
+	if ship.Status == "crewed" {
+		secret, err = p.Fleet.Recrew(entry.ShipID)
+		if fleet.IsRecrewNotAllowed(err) {
+			key := fmt.Sprintf("cloud:%s:%d:no-new-crew", entry.ShipID, request.SettingsVersion)
+			if err := p.tellOwner(request, entry, key, noNewCrewMessage(p.Self.Name, nameOf(entry))); err != nil {
+				return state, err
+			}
+			entry.NotApplied = request.SettingsVersion
+			p.Log(fmt.Sprintf("%s (%s): settings version %d is not applied: this fleet lets a trierarch give no new crew; its owner is told", nameOf(entry), entry.ShipID, request.SettingsVersion))
+			return p.put(state, entry)
+		}
+		if err != nil {
+			return state, fmt.Errorf("ask a new crew: %w", err)
+		}
+	}
+	p.Log(fmt.Sprintf("%s (%s): its request was written again; crewing settings version %d in a new cloud session", nameOf(entry), entry.ShipID, request.SettingsVersion))
+	return p.crewAfresh(ctx, state, entry, request, secret)
+}
+
+// giveNewSettingsBack gives back a request written again with settings the cloud trierarch does not crew: its lease ends with
+// the give back, and the session is told it is released.
+func (p *Pass) giveNewSettingsBack(ctx context.Context, state State, entry Entry, request reconciler.Request, reason string) (State, error) {
+	given := cut(reason, reasonMaxLength)
+	refusal, err := p.Fleet.GiveBack(entry.ShipID, request.SettingsVersion, given)
+	if err != nil {
+		return state, fmt.Errorf("give its request back: %w", err)
+	}
+	if refusal != nil {
+		ship := notices.Ship{ID: entry.ShipID, Name: entry.ShipName}
+		key := fmt.Sprintf("cloud:%s:%d:refused", entry.ShipID, request.SettingsVersion)
+		if err := p.tellOwner(request, entry, key, notices.SettingsRefused(ship, request.SettingsVersion, reason)); err != nil {
+			return state, err
+		}
+		entry.NotApplied = request.SettingsVersion
+		p.Log(fmt.Sprintf("%s (%s): settings version %d is not applied, %s; the fleet did not take its request back: %s: %s", nameOf(entry), entry.ShipID, request.SettingsVersion, given, refusal.Code, refusal.Message))
+		return p.put(state, entry)
+	}
+	p.tellReleased(ctx, entry)
+	p.Log(fmt.Sprintf("%s (%s): given back, %s", nameOf(entry), entry.ShipID, given))
+	return p.remove(state, entry.ShipID)
+}
+
+// crewAfresh crews the ship as a first crew in a new cloud session, with the secret when the fleet gave one already. The
+// session before is told it is released, before the new entry is kept, so a pass that stops meanwhile tells it again.
+func (p *Pass) crewAfresh(ctx context.Context, state State, entry Entry, request reconciler.Request, secret string) (State, error) {
+	p.tellReleased(ctx, entry)
+	fresh := Entry{
+		ShipID:          entry.ShipID,
+		ShipName:        entry.ShipName,
+		SettingsVersion: request.SettingsVersion,
+		Repository:      request.Settings.Workspace.Main.Repository,
+		Ref:             request.Settings.Workspace.Main.Ref,
+		Status:          StatusCrewing,
+		Since:           p.stamp(),
+		FormerSessionID: entry.SessionID,
+	}
+	if err := p.Fleet.WriteStatus(fresh.ShipID, StatusCrewing, 0, ""); err != nil {
+		return state, err
+	}
+	state, err := p.put(state, fresh)
+	if err != nil {
+		return state, err
+	}
+	return p.crew(ctx, state, fresh, request, secret)
+}
+
+// tellReleased sends the release line into the session the entry knows; a line that could not be sent is logged, and the pass
+// goes on: the session crews the ship no more either way.
+func (p *Pass) tellReleased(ctx context.Context, entry Entry) {
+	if entry.SessionID == "" {
+		return
+	}
+	if _, err := p.Sessions.Send(ctx, entry.SessionID, releaseLine(nameOf(entry))); err != nil {
+		p.Log(fmt.Sprintf("%s (%s): the release line did not go into its cloud session: %v", nameOf(entry), entry.ShipID, err))
+	}
+}
+
+// release ends the cloud trierarch's part of a ship whose request was removed: the lease ends, the session is told, and the
+// release is confirmed with a report that lists nothing, as the session's VM is not read. The session stays on claude.ai.
+func (p *Pass) release(ctx context.Context, state State, entry Entry) (State, error) {
+	ship, err := p.shipOf(entry.ShipID)
+	if err != nil {
+		return state, err
+	}
+	if ship.Name != "" {
+		entry.ShipName = ship.Name
+	}
+	if ship.Status == "crewed" {
+		if err := p.Fleet.Release(entry.ShipID); err != nil {
+			return state, fmt.Errorf("end its lease: %w", err)
+		}
+	}
+	p.tellReleased(ctx, entry)
+	// The session is told once: a confirmation that fails is asked again without it.
+	entry.Status, entry.Since, entry.SessionID, entry.Wake = StatusReleasing, p.stamp(), "", nil
+	if state, err = p.put(state, entry); err != nil {
+		return state, err
+	}
+	if err := p.Fleet.ConfirmRelease(entry.ShipID, &reconciler.ReleaseReport{State: "notListed", Reason: releaseReportReason}); err != nil {
+		return state, fmt.Errorf("confirm its release: %w", err)
+	}
+	p.Log(fmt.Sprintf("%s (%s): released", nameOf(entry), entry.ShipID))
+	return p.remove(state, entry.ShipID)
+}
+
+// forget forgets a ship whose request is assigned to the cloud trierarch no more, and tells its session it is released.
+func (p *Pass) forget(ctx context.Context, state State, entry Entry) (State, error) {
+	p.tellReleased(ctx, entry)
+	p.Log(fmt.Sprintf("%s (%s): its request is assigned here no more; forgotten", nameOf(entry), entry.ShipID))
+	return p.remove(state, entry.ShipID)
 }
