@@ -158,7 +158,8 @@ func (p Program) Version(ctx context.Context) (string, error) {
 
 // Start starts a cloud session on the GitHub repository and branch of the folder, in a terminal of its own, with the first
 // message as its last word: the claude program starts none without a terminal, and takes the cloud environment from its
-// settings. A refusal of the program made no session; any other failure leaves it unknown whether one started.
+// settings. A session the program named exists, however its run ended. A refusal of the program, which ended with a failure
+// by itself and named none, made no session; any other failure leaves it unknown whether one started.
 func (p Program) Start(ctx context.Context, start Start) (Session, error) {
 	var words []string
 	if start.Environment != "" {
@@ -169,13 +170,17 @@ func (p Program) Start(ctx context.Context, start Start) (Session, error) {
 		words = append(words, "--settings", string(settings))
 	}
 	said, err := p.runInTerminal(ctx, start.Folder, append(words, "--cloud", start.Message)...)
+	session := sessionOf(said.stdout)
+	if session.ID != "" {
+		return session, nil
+	}
 	if err != nil {
 		return Session{}, err
 	}
 	if said.isFailed {
 		return Session{}, &Refusal{Reason: lastLine(said)}
 	}
-	return sessionOf(said.stdout), nil
+	return session, nil
 }
 
 // Send puts one message into the session from standard input, which restores a paused session.

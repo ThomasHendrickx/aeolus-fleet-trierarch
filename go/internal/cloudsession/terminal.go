@@ -140,6 +140,10 @@ func (p Program) runInTerminal(ctx context.Context, folder string, words ...stri
 	case ctx.Err() != nil:
 		return said, fmt.Errorf("%s did not answer within %s", p.name(), timeout)
 	case errors.As(err, &exited):
+		// A program a signal ended did not refuse: it was cut short, and how far it came is not known.
+		if status, ok := exited.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			return said, fmt.Errorf("%s was ended by a signal: %s", p.name(), status.Signal())
+		}
 		said.isFailed = true
 		return said, nil
 	case err != nil:
