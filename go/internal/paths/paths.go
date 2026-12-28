@@ -113,6 +113,8 @@ type Cloud struct {
 	State     string
 	// Running is what its running process says of itself: its pid and version.
 	Running string
+	// RunningLock is the file its running process holds a lock on for as long as it runs, so no second one runs beside it.
+	RunningLock string
 	// TrustedRepositories is the list the trierarch plugin sent it last, and Repositories holds its clones of them.
 	TrustedRepositories string
 	Repositories        string
@@ -163,6 +165,7 @@ func Of(homeDirectory string, config string) Paths {
 			Config:              filepath.Join(home, "cloud", "config.json"),
 			State:               filepath.Join(home, "cloud", "state.json"),
 			Running:             filepath.Join(home, "cloud", "running.json"),
+			RunningLock:         filepath.Join(home, "cloud", "running.lock"),
 			TrustedRepositories: filepath.Join(home, "cloud", "trusted-repositories.json"),
 			Repositories:        filepath.Join(home, "cloud", "repositories"),
 		},

@@ -77,6 +77,7 @@ func TestTheCloudTrierarchsFilesAreInAFolderOfItsOwn(t *testing.T) {
 		Config:              "/home/me/.aeolus/trierarch/cloud/config.json",
 		State:               "/home/me/.aeolus/trierarch/cloud/state.json",
 		Running:             "/home/me/.aeolus/trierarch/cloud/running.json",
+		RunningLock:         "/home/me/.aeolus/trierarch/cloud/running.lock",
 		TrustedRepositories: "/home/me/.aeolus/trierarch/cloud/trusted-repositories.json",
 		Repositories:        "/home/me/.aeolus/trierarch/cloud/repositories",
 	}

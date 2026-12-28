@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/cloud"
@@ -102,9 +103,31 @@ func readCloudCrew(at paths.Paths) (crew.File, error) {
 	return crew.Read(at.Cloud.CrewToken)
 }
 
-// cloudRun is the cloud trierarch's process: once the fleet's core is one it runs against, it says its pid and version in
-// cloud/running.json, receives for its own ship (the trusted repositories, a ping), and runs a pass every interval until it is
-// stopped or the process that keeps it is gone. A failed pass is logged once per reason and the loop goes on.
+// holdCloud takes the cloud trierarch's folder for this process alone, for as long as it runs: two processes on one state would
+// each start a session for the same request. The lock goes with the process however it ends. It answers how to let go.
+func holdCloud(at paths.Paths) (func(), error) {
+	lock, err := os.OpenFile(at.Cloud.RunningLock, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", at.Cloud.RunningLock, err)
+	}
+	err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if err == nil {
+		return func() { lock.Close() }, nil
+	}
+	lock.Close()
+	if !errors.Is(err, syscall.EWOULDBLOCK) {
+		return nil, fmt.Errorf("lock %s: %w", at.Cloud.RunningLock, err)
+	}
+	if running, isRead := readRunning(at.Cloud.Running); isRead {
+		return nil, fmt.Errorf("the cloud trierarch runs already, as pid %d: one process crews its ships", running.PID)
+	}
+	return nil, errors.New("the cloud trierarch runs already: one process crews its ships")
+}
+
+// cloudRun is the cloud trierarch's process, the only one on its folder: once the fleet's core is one it runs against, it says
+// its pid and version in cloud/running.json, receives for its own ship (the trusted repositories, a ping), and runs a pass
+// every interval until it is stopped or the process that keeps it is gone. A failed pass is logged once per reason and the
+// loop goes on.
 func cloudRun(at paths.Paths, machine Machine) (answer, error) {
 	kept, err := readCloudCrew(at)
 	if err != nil {
@@ -121,6 +144,11 @@ func cloudRun(at paths.Paths, machine Machine) (answer, error) {
 	if refusal := machine.CoreVersionRefusal(kept.FleetURL); refusal != "" {
 		return answer{}, errors.New(refusal)
 	}
+	letGo, err := holdCloud(at)
+	if err != nil {
+		return answer{}, err
+	}
+	defer letGo()
 	if err := writeRunning(at.Cloud.Running, Running{PID: machine.PID, Version: Version}); err != nil {
 		return answer{}, err
 	}
