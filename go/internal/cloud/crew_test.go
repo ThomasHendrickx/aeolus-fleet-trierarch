@@ -332,6 +332,39 @@ func TestSwitchedOffItGivesANewRequestBackAndOffersNothing(t *testing.T) {
 	equal(t, "what it does not offer", details["notOffered"], []reconciler.NotOfferedHarness{{Harness: "claude-code-cloud", Reason: "switched off in its configuration"}})
 }
 
+// Scenario 10: switched off, no request is crewed, also one it kept from before whose session never started.
+func TestSwitchedOffARequestWhoseStartWasRefusedBeforeIsGivenBackAndNotStarted(t *testing.T) {
+	w := aWorld(t)
+	w.sessions.startFailures = []error{&cloudsession.Refusal{Reason: "overloaded"}}
+	w.assign(aRequest("shp_1"))
+	w.run()
+	equal(t, "whether it holds the ship after the refusal", w.holds("shp_1"), true)
+
+	w.configuration.Enabled = false
+	w.startProcess()
+	w.run()
+
+	equal(t, "the sessions started", len(w.sessions.starts), 0)
+	equal(t, "given back", w.fleet.givenBack, []givenBack{{"shp_1", 1, "switched off in the configuration of cloud-trierarch"}})
+	equal(t, "whether it holds the ship", w.holds("shp_1"), false)
+}
+
+// Scenario 9: not signed in, no session is started, also for a request it kept from before whose session never started.
+func TestNotSignedInARequestWhoseStartWasRefusedBeforeIsGivenBackAndNotStarted(t *testing.T) {
+	w := aWorld(t)
+	w.sessions.startFailures = []error{&cloudsession.Refusal{Reason: "overloaded"}}
+	w.assign(aRequest("shp_1"))
+	w.run()
+
+	w.sessions.isSignedIn = false
+	w.after(2 * time.Minute)
+	w.run()
+
+	equal(t, "the sessions started", len(w.sessions.starts), 0)
+	equal(t, "given back", w.fleet.givenBack, []givenBack{{"shp_1", 1, "not signed in to claude.ai on cloud-trierarch"}})
+	equal(t, "whether it holds the ship", w.holds("shp_1"), false)
+}
+
 func TestASessionThatDoesNotRegisterWithinTenMinutesIsGivenBackAndItsOwnerToldOnce(t *testing.T) {
 	w := aWorld(t)
 	w.assign(aRequest("shp_1"))
