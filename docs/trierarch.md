@@ -546,7 +546,7 @@ A cloud session is not a session the trierarch runs. The cloud trierarch starts 
 
 | Key | Meaning |
 | --- | --- |
-| `enabled` | `false`: the harness is named in `notOffered` as switched off, a new request is given back, and the ships it crewed are still woken and released |
+| `enabled` | `false`: the harness is named in `notOffered` as switched off, a request it started no session for is given back, and the ships it crewed are still woken and released |
 | `caps.ships` | How many cloud ships it holds at once: a whole number of at least 1 |
 | `environment` | The id of the cloud environment its sessions start in (`env_...`), which a start names in its settings: `--settings '{"remote":{"defaultEnvironmentId":"<id>"}}'`. Left out: the default one of that claude.ai login |
 
@@ -574,6 +574,8 @@ Before it crews, the cloud trierarch checks the request, in this order, and give
 | The workspace is one trusted repository on github.com, without sub-repositories | `a cloud session starts on one GitHub repository of the trusted list, without sub-repositories` |
 | Its configuration has it enabled | `switched off in the configuration of <cloud trierarch>` |
 | The `claude` program is signed in to claude.ai | `not signed in to claude.ai on <cloud trierarch>` |
+
+The checks hold until a session is started: a request whose start the `claude` program refused is checked again before the next start.
 
 Then:
 

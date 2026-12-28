@@ -288,6 +288,10 @@ func (p *Pass) step(ctx context.Context, state State, entry Entry, request recon
 	}
 	switch {
 	case entry.Status == StatusCrewing && entry.StartAskedAt == "":
+		// No session was started for it yet, so it is crewed as a new request is: not while switched off or not signed in.
+		if reason := p.whyNot(request.Settings, isSignedIn); reason != "" {
+			return p.giveBack(state, entry, request, reason)
+		}
 		return p.crew(ctx, state, entry, request, "")
 	case entry.Status == StatusRestarting && entry.StartAskedAt == "":
 		return p.giveNewCrew(ctx, state, entry, request)
