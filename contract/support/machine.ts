@@ -27,7 +27,11 @@ import { TRIERARCH_UNDER_TEST } from './trierarch-under-test.js';
  * `claude-signed-out` makes `claude auth status` fail, `claude-help-names-no-alias` makes
  * `claude --help` name no model alias, `claude-plugin-fails`
  * makes every `claude plugin` command fail, and `claude-rate-limit-event` is
- * the rate limit event a stream-json print-mode turn streams. Codex's plugin commands keep
+ * the rate limit event a stream-json print-mode turn streams. `claude --cloud`, also
+ * after `--settings`, and `claude -p --cloud` reach the stand-in of Claude Code cloud
+ * (fake-claude-code-cloud.ts), whose sessions are in `claude-cloud`, apart from the
+ * home: `claude-cloud-refuses-start` holds the reason it refuses every start with, and
+ * with `claude-cloud-names-no-session` a start names no session. Codex's plugin commands keep
  * its plugin cache as Codex does: `plugin marketplace upgrade` replaces every
  * version folder with the version of the release tag the marketplace was added
  * at, or the one `codex-marketplace-version` holds, when there is one to
@@ -59,6 +63,8 @@ export interface Machine {
   toggle(name: StandInSwitch, isOn: boolean): void;
   /** Makes every Claude Code session's turn fail as when the model is not found, naming the model; none makes them answer again. */
   refuseModel(model: string | undefined): void;
+  /** Makes Claude Code cloud refuse every start with the reason; none makes it start sessions again. */
+  refuseCloudStarts(reason: string | undefined): void;
   /** Makes every stream-json print-mode turn of Claude Code stream the rate limit event, as one on its subscription does; none streams none. */
   streamRateLimitEvent(event: string | undefined): void;
   /** Takes the identity out of the session's folder, as the aeolus-fleet plugin's own script does when a plugin is uninstalled. */
@@ -82,7 +88,7 @@ export interface RunningCommand {
   readonly interrupt: () => Promise<number>;
 }
 
-export type StandInSwitch = 'claude-signed-out' | 'claude-help-names-no-alias' | 'claude-plugin-fails' | 'codex-plugin-fails' | 'codex-deletes-plugin-data' | 'codex-untrusted-hook' | 'podman-rootful' | 'podman-no-pasta' | 'podman-in-a-vm' | 'user-in-docker-group';
+export type StandInSwitch = 'claude-signed-out' | 'claude-help-names-no-alias' | 'claude-plugin-fails' | 'claude-cloud-names-no-session' | 'codex-plugin-fails' | 'codex-deletes-plugin-data' | 'codex-untrusted-hook' | 'podman-rootful' | 'podman-no-pasta' | 'podman-in-a-vm' | 'user-in-docker-group';
 
 export interface CommandOutcome {
   readonly status: number;
@@ -98,6 +104,8 @@ const COPILOT_VERSION = '1.0.105';
 const GIT_ENV = { GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.com' };
 /** The Claude Code version the stand-in says, as the captures of fake-claude-code.ts. */
 export const CLAUDE_CODE_VERSION = '2.1.306';
+/** The folder, in the machine's own, that holds the sessions of the stand-in of Claude Code cloud. */
+export const CLAUDE_CLOUD_FOLDER = 'claude-cloud';
 /** How long the stand-in systemd waits for a stopped trierarch to end. */
 const STOP_WAIT_SECONDS = 10;
 /** How long teardown gives uninstall before stopping its command. */
@@ -257,6 +265,10 @@ case "$1" in
     if [ "$2" = list ]; then echo '[{"id":"aeolus-fleet@aeolus-fleet"}]'; fi
     exit 0 ;;
 esac
+if [ "$1" = --cloud ] || { [ "$1" = --settings ] && [ "$3" = --cloud ]; } || { [ "$1" = -p ] && [ "$2" = --cloud ]; }; then
+  echo "$*" >> "$machine/claude-calls.txt"
+  exec '${process.execPath}' '${join(CONTRACT_SUPPORT, 'fake-claude-code-cloud.ts')}' "$machine/${CLAUDE_CLOUD_FOLDER}" "$machine" '${PLUGIN_ROOT}' "$@"
+fi
 if [ "$1" = -p ] && [ "$2" = --model ]; then
   echo "$*" >> "$machine/claude-calls.txt"
   case "$*" in *'--output-format stream-json'*) [ -s "$machine/claude-rate-limit-event" ] && cat "$machine/claude-rate-limit-event" ;; esac
@@ -765,6 +777,14 @@ export async function aMachine(at: { others?: readonly OtherHarness[]; shouldDia
         rmSync(file, { force: true });
       } else {
         writeFileSync(file, model);
+      }
+    },
+    refuseCloudStarts: (reason) => {
+      const file = join(machine, 'claude-cloud-refuses-start');
+      if (reason === undefined) {
+        rmSync(file, { force: true });
+      } else {
+        writeFileSync(file, `${reason}\n`);
       }
     },
     removeIdentity: async (folder, identityEnv = {}) => {
