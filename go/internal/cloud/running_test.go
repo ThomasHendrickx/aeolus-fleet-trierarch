@@ -81,6 +81,51 @@ func TestAShipSeenSinceItsWakeIsWokenAgainAfterTenMinutes(t *testing.T) {
 	equal(t, "the entry's status", w.entry("shp_1").Status, StatusRunning)
 }
 
+func TestAShipThatTookAMessageAndLeftOthersWaitingIsWokenAgainTenMinutesAfterWhatWaitsDropped(t *testing.T) {
+	w := aWorld(t)
+	session := w.crewed("shp_1")
+	w.waits("shp_1", 3)
+	w.run()
+	w.after(time.Minute)
+	w.seen("shp_1")
+	w.after(time.Minute)
+	w.waits("shp_1", 2)
+	w.run()
+
+	w.after(10*time.Minute - time.Second)
+	w.run()
+	equal(t, "the lines sent one second before the ten minutes end", len(w.sessions.sent), 1)
+
+	w.after(time.Second)
+	w.run()
+	equal(t, "the lines sent into its session", w.sessions.sentInto(session), []string{wakeOfShip1, wakeOfShip1})
+	equal(t, "the new crews asked", len(w.fleet.recrewed), 0)
+	equal(t, "the entry's status", w.entry("shp_1").Status, StatusRunning)
+}
+
+func TestAShipNotSeenForTenMinutesAfterItsSecondWakeGetsANewCrew(t *testing.T) {
+	w := aWorld(t)
+	session := w.crewed("shp_1")
+	w.waits("shp_1", 3)
+	w.run()
+	w.after(time.Minute)
+	w.seen("shp_1")
+	w.after(time.Minute)
+	w.waits("shp_1", 2)
+	w.run()
+	w.after(10 * time.Minute)
+	w.run()
+
+	w.after(10*time.Minute - time.Second)
+	w.run()
+	equal(t, "the new crews asked one second before the ten minutes of the second wake end", len(w.fleet.recrewed), 0)
+
+	w.after(time.Second)
+	w.run()
+	equal(t, "the new crews asked", w.fleet.recrewed, []string{"shp_1"})
+	equal(t, "the lines sent into its session", w.sessions.sentInto(session), []string{wakeOfShip1, wakeOfShip1, "/aeolus-fleet:crew https://fleet.example shp_1 secret-2 --wake-by trierarch"})
+}
+
 func TestAShipNotSeenForTenMinutesAfterAWakeGetsANewCrewInTheSameSession(t *testing.T) {
 	w := aWorld(t)
 	session := w.crewed("shp_1")
