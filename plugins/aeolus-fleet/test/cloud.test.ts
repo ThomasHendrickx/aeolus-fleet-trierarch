@@ -410,3 +410,220 @@ describe("the session's id in the ship's report", () => {
     expect(reportsOf(stub).at(-1)).toEqual({ state: 'blocked', note: 'waits for CI', detailsPatch: CLOUD_SESSION });
   });
 });
+
+describe('the messages of a cloud ship: its hooks take them when a turn starts or ends', () => {
+  const WAKE = 'aeolus: a message waits for scout. The plugin hands it into this turn. If none came in, end your turn.';
+  const RELEASED = 'aeolus: scout is released and this session no longer crews it. Stop here.';
+  const FIRST = 'dlv_01m4raygfdtsjfbnmpvqjznsyw';
+  const SECOND = 'dlv_01m4rb7cq8m6d0x3ycsn1f4c2t';
+
+  /** A delivery as the fleet's push receive answers it, its payload naming it. */
+  const aDelivery = (deliveryId: string, overrides: Record<string, unknown> = {}) => ({
+    deliveryId,
+    messageId: deliveryId.replace('dlv_', 'msg_'),
+    senderShipId: OTHER_SHIP_ID,
+    senderName: 'orchestrator-1',
+    senderType: 'orchestrator',
+    recipient: { kind: 'ship', shipId: SHIP_ID },
+    payload: `the work of ${deliveryId}`,
+    contentType: 'text/plain',
+    inReplyTo: null,
+    sentAt: '2026-12-28T15:15:54.467Z',
+    attempts: 1,
+    ...overrides,
+  });
+  const receiving = (...deliveries: unknown[]) => ok({ deliveries });
+  const workOf = (deliveryId: string) => `the work of ${deliveryId}`;
+  const refusedAck: StubAnswer = { status: 409, body: { code: 'DELIVERY_NOT_IN_FLIGHT', message: 'Delivery is undeliverable, not in flight' } };
+
+  const aTurnEnds = (env: Record<string, string> = {}) => aHook('aeolus-stop.sh', { payload: { hook_event_name: 'Stop', stop_hook_active: false }, env });
+  const aToolCall = () => aHook('aeolus-handover.sh', { payload: { hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: '/tmp/x' } } });
+  /** What a Stop hook kept the turn open with, or nothing when it let it end. */
+  const keptOpenWith = (hookRun: Run) => (hookRun.stdout === '' ? '' : z.object({ decision: z.literal('block'), reason: z.string() }).parse(JSON.parse(hookRun.stdout)).reason);
+  const marker = async () => (await run('aeolus-identity.sh', { args: ['turn'] })).stdout.split(' ')[0];
+  /** The calls that hand a message over, in the order the fleet got them. */
+  const handingCalls = (stub: StubFleet) => stub.calls.map(({ path }) => path.replace('/api/v1/ship/', '')).filter((call) => ['pushReceive', 'handed', 'ack', 'handled'].includes(call));
+
+  /** An idle cloud ship: crewed from its crew line, its first turn over, then the fleet answers these routes. */
+  async function anIdleCloudShip(routes: Readonly<Record<string, readonly StubAnswer[]>>): Promise<StubFleet> {
+    const pushReceive = routes['/api/v1/ship/pushReceive'] ?? [receiving()];
+    const stub = await aFleet({ ...routes, '/api/v1/ship/pushReceive': [receiving(), ...pushReceive] });
+    await aPrompt(crewLine(stub));
+    expect(keptOpenWith(await aTurnEnds())).toBe('');
+    stub.calls.length = 0;
+    return stub;
+  }
+
+  it('puts the waiting message into the turn the wake line starts, acknowledged before it enters', async () => {
+    const stub = await anIdleCloudShip({ '/api/v1/ship/pushReceive': [receiving(aDelivery(FIRST)), receiving()] });
+
+    expect(contextOf(await aPrompt(WAKE))).toContain(workOf(FIRST));
+
+    expect(handingCalls(stub)).toEqual(['pushReceive', 'handed', 'ack']);
+    expect(await marker()).toBe('busy');
+  });
+
+  it('puts nothing into the turn when the fleet does not take the acknowledgement', async () => {
+    const stub = await anIdleCloudShip({ '/api/v1/ship/pushReceive': [receiving(aDelivery(FIRST)), receiving()], '/api/v1/ship/ack': [{ status: 500, body: {} }] });
+
+    expect((await aPrompt(WAKE)).stdout).toBe('');
+    expect(handingCalls(stub)).toEqual(['pushReceive', 'handed', 'ack']);
+  });
+
+  it('puts a message in at the end of the turn when its acknowledgement failed as the turn started', async () => {
+    const stub = await anIdleCloudShip({ '/api/v1/ship/pushReceive': [receiving(aDelivery(FIRST)), receiving()], '/api/v1/ship/ack': [{ status: 500, body: {} }, ok()] });
+    await aPrompt(WAKE);
+
+    expect(keptOpenWith(await aTurnEnds())).toContain(workOf(FIRST));
+    expect(callsTo(stub, 'pushReceive')).toHaveLength(1);
+  });
+
+  it('adds nothing to the turn when no message waits', async () => {
+    await anIdleCloudShip({});
+
+    expect((await aPrompt(WAKE)).stdout).toBe('');
+  });
+
+  it('takes the next message when the work on the one before ended, and tells the fleet that one is handled first', async () => {
+    const stub = await anIdleCloudShip({ '/api/v1/ship/pushReceive': [receiving(aDelivery(FIRST)), receiving(aDelivery(SECOND)), receiving()] });
+    await aPrompt(WAKE);
+    stub.calls.length = 0;
+
+    const reason = keptOpenWith(await aTurnEnds());
+
+    expect(reason).toContain(workOf(SECOND));
+    expect(reason).not.toContain(workOf(FIRST));
+    expect(handingCalls(stub)).toEqual(['handled', 'pushReceive', 'handed', 'ack']);
+    expect(callsTo(stub, 'handled')[0]?.body).toBe(`{"deliveryId":"${FIRST}"}`);
+    expect(await marker()).toBe('busy');
+  });
+
+  it('lets the turn end, idle, once nothing waits', async () => {
+    const stub = await anIdleCloudShip({ '/api/v1/ship/pushReceive': [receiving(aDelivery(FIRST)), receiving()] });
+    await aPrompt(WAKE);
+
+    expect(keptOpenWith(await aTurnEnds())).toBe('');
+
+    expect(await marker()).toBe('idle');
+    expect(callsTo(stub, 'turn').map(({ body }) => z.object({ turn: z.string() }).parse(JSON.parse(body)).turn)).toEqual(['busy', 'idle']);
+  });
+
+  it('takes nothing for a prompt that reaches a session at work', async () => {
+    const stub = await anIdleCloudShip({ '/api/v1/ship/pushReceive': [receiving(aDelivery(FIRST)), receiving(aDelivery(SECOND)), receiving()] });
+    await aPrompt(WAKE);
+    stub.calls.length = 0;
+
+    expect((await aPrompt(WAKE)).stdout).toBe('');
+    expect((await aToolCall()).stdout).toBe('');
+
+    expect(handingCalls(stub)).toEqual([]);
+  });
+
+  it('takes nothing at the crew line, and the waiting message when the first turn ends', async () => {
+    const stub = await aFleet({ '/api/v1/ship/pushReceive': [receiving(aDelivery(FIRST)), receiving()] });
+
+    expect(contextOf(await aPrompt(crewLine(stub)))).not.toContain(workOf(FIRST));
+    expect(keptOpenWith(await aTurnEnds())).toContain(workOf(FIRST));
+  });
+
+  it('goes on to the next message when the fleet gives up the one it answered first', async () => {
+    const stub = await anIdleCloudShip({
+      '/api/v1/ship/pushReceive': [receiving(aDelivery(FIRST)), receiving(aDelivery(SECOND)), receiving()],
+      '/api/v1/ship/handed': [ok({ state: 'undeliverable' }), ok({ state: 'handed' })],
+    });
+
+    expect(contextOf(await aPrompt(WAKE))).toContain(workOf(SECOND));
+    expect(handingCalls(stub)).toEqual(['pushReceive', 'handed', 'pushReceive', 'handed', 'ack']);
+  });
+
+  it('goes on to the next message when the fleet refuses the acknowledgement of the first as no longer in flight', async () => {
+    await anIdleCloudShip({ '/api/v1/ship/pushReceive': [receiving(aDelivery(FIRST)), receiving(aDelivery(SECOND)), receiving()], '/api/v1/ship/ack': [refusedAck, ok()] });
+
+    expect(contextOf(await aPrompt(WAKE))).toContain(workOf(SECOND));
+  });
+
+  it('takes a forced message before one the store still holds', async () => {
+    await anIdleCloudShip({
+      '/api/v1/ship/pushReceive': [receiving(aDelivery(FIRST)), receiving(aDelivery(SECOND, { isForced: true })), receiving()],
+      '/api/v1/ship/ack': [{ status: 500, body: {} }, ok()],
+      '/api/v1/ship/inbox': [ok({ waiting: 2, forced: 1 }), ok({ waiting: 1, forced: 0 })],
+    });
+    await aPrompt(WAKE);
+
+    expect(keptOpenWith(await aTurnEnds())).toContain(workOf(SECOND));
+    expect(keptOpenWith(await aTurnEnds())).toContain(workOf(FIRST));
+  });
+
+  it('hands a message once more when the session is started again after it died with it', async () => {
+    await anIdleCloudShip({ '/api/v1/ship/pushReceive': [receiving(aDelivery(FIRST)), receiving()] });
+    await aPrompt(WAKE);
+
+    await aHook('aeolus-session-start.sh', { payload: { hook_event_name: 'SessionStart', source: 'resume' } });
+
+    const context = contextOf(await aPrompt(WAKE));
+    expect(context).toContain('aeolus: handed before: the turn that took this message ended before it did, so it comes in once more.');
+    expect(context).toContain(workOf(FIRST));
+  });
+
+  it('hands a message once more after its turn failed', async () => {
+    await anIdleCloudShip({ '/api/v1/ship/pushReceive': [receiving(aDelivery(FIRST)), receiving()] });
+    await aPrompt(WAKE);
+    await aHook('aeolus-turn-died.sh', { payload: { hook_event_name: 'StopFailure', error: 'rate_limit' } });
+
+    expect(contextOf(await aPrompt(WAKE))).toContain(workOf(FIRST));
+  });
+
+  it('forgets the ship at the release line: the lease ended', async () => {
+    const stub = await anIdleCloudShip({});
+    await stub.close();
+    const released = await aFleet(Object.fromEntries(['turn', 'pushReceive', 'whoami', 'inbox'].map((call) => [`/api/v1/ship/${call}`, [leaseEnded]])));
+    // The same fleet, now answering that the lease ended, on another port.
+    await run('aeolus-identity.sh', { args: ['write', '--wake-by', 'trierarch', released.url, SHIP_ID, 'scout'], stdin: CREW_TOKEN });
+
+    expect((await aPrompt(RELEASED)).stdout).toBe('');
+
+    expect(await hasIdentity()).toBe(false);
+    expect((await run('aeolus-identity.sh', { args: ['turn'] })).status).toBe(1);
+  });
+
+  describe('Claude Code ends a turn its Stop hooks kept open 8 times in a row without a tool call, or CLAUDE_CODE_STOP_HOOK_BLOCK_CAP times', () => {
+    const many = Array.from({ length: 12 }, (_, at) => receiving(aDelivery(`dlv_01m4raygfdtsjfbnmpvqjzns${String(at).padStart(2, '0')}`)));
+    /** How many of so many turn ends in a row the Stop hook kept the turn open at. */
+    const keptOpen = async (times: number, env: Record<string, string> = {}) => {
+      const kept: string[] = [];
+      for (let at = 0; at < times; at++) kept.push(keptOpenWith(await aTurnEnds(env)));
+      return kept.filter((reason) => reason !== '').length;
+    };
+
+    it('takes no ninth message in a row, so none is acknowledged that the turn never gets', { timeout: 120_000 }, async () => {
+      const stub = await anIdleCloudShip({ '/api/v1/ship/pushReceive': many });
+      await aPrompt(WAKE);
+
+      expect(await keptOpen(9)).toBe(8);
+
+      expect(callsTo(stub, 'ack')).toHaveLength(9);
+      expect(await marker()).toBe('idle');
+    });
+
+    it('counts from the last tool call, up to the cap the session sets', async () => {
+      const cap = { CLAUDE_CODE_STOP_HOOK_BLOCK_CAP: '2' };
+      await anIdleCloudShip({ '/api/v1/ship/pushReceive': many });
+      await aPrompt(WAKE);
+      expect(await keptOpen(1, cap)).toBe(1);
+
+      await aToolCall();
+
+      expect(await keptOpen(3, cap)).toBe(2);
+    });
+
+    it('takes the message that waits at the next wake', async () => {
+      const cap = { CLAUDE_CODE_STOP_HOOK_BLOCK_CAP: '1' };
+      await anIdleCloudShip({ '/api/v1/ship/pushReceive': many });
+      await aPrompt(WAKE);
+      expect(await keptOpen(2, cap)).toBe(1);
+
+      expect(contextOf(await aPrompt(WAKE))).toContain('the work of dlv_');
+      expect(await keptOpen(1, cap)).toBe(1);
+    });
+  });
+});

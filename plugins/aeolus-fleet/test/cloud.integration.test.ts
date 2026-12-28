@@ -131,3 +131,108 @@ describe('a cloud ship on a real fleet: crewed from the crew line alone (scenari
     expect(await theReport()).toMatchObject({ note: 'reviewing PR 12', details: { branch: 'main', cloudSession: { id: SESSION_ID } } });
   });
 });
+
+const WAKE = 'aeolus: a message waits for scout. The plugin hands it into this turn. If none came in, end your turn.';
+const REVIEW = 'Review PR 12 and say what you found';
+const MERGE = 'Then merge PR 13 once it is green';
+const TIDY = 'Then tidy the labels';
+
+const stopOutput = z.object({ decision: z.literal('block'), reason: z.string() });
+
+/** The turn comes to its end: answers what the Stop hook keeps it open with, or nothing when it ends. */
+async function aTurnEnd(): Promise<string> {
+  const stdout = await aHook('aeolus-stop.sh', { hook_event_name: 'Stop', stop_hook_active: false });
+  return stdout === '' ? '' : stopOutput.parse(JSON.parse(stdout)).reason;
+}
+
+const aToolCall = () => aHook('aeolus-handover.sh', { hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: '/tmp/x' } });
+
+async function aMessage(payload: string, isForced = false): Promise<void> {
+  unwrap(await useCases.sendMessage(argo, { selector: { kind: 'ship', shipId }, payload, idempotencyKey: newKey(), ...(isForced && { isForced }) }));
+}
+
+/** What the fleet holds of each message of the ship, in the order they were sent. */
+const states = async () => (await database.delivery.findMany({ where: { recipientShipId: shipId }, orderBy: { id: 'asc' } })).map(({ state }) => state);
+
+/** A running cloud ship whose first turn ended: idle, with nothing waiting. */
+async function anIdleCloudShip(): Promise<void> {
+  await aPrompt(crewLine(await aSecret(), 'Review PR 12'));
+  expect(await aTurnEnd()).toBe('');
+}
+
+describe('a cloud ship on a real fleet: its messages', () => {
+  it('puts a message into the turn the wake line starts, acknowledged before it enters (scenario 14)', async () => {
+    await anIdleCloudShip();
+    await aMessage(REVIEW);
+
+    expect(await aPrompt(WAKE)).toContain(REVIEW);
+
+    expect(await states()).toEqual(['acknowledged']);
+    expect(await aTurnEnd()).toBe('');
+    expect(await theShip()).toMatchObject({ openDeliveries: 0, inFlightDeliveries: 0 });
+  });
+
+  it('takes three waiting messages one at a time, in order, each after the work on the one before ended, with one wake (scenario 15)', async () => {
+    await anIdleCloudShip();
+    await aMessage(REVIEW);
+    await aMessage(MERGE);
+    await aMessage(TIDY);
+
+    expect(await aPrompt(WAKE)).toContain(REVIEW);
+    expect(await states()).toEqual(['acknowledged', 'pending', 'pending']);
+    expect(await aTurnEnd()).toContain(MERGE);
+    expect(await states()).toEqual(['handled', 'acknowledged', 'pending']);
+    expect(await aTurnEnd()).toContain(TIDY);
+    expect(await aTurnEnd()).toBe('');
+    expect(await states()).toEqual(['handled', 'handled', 'handled']);
+  });
+
+  it('keeps a message that arrives while the ship is at work out of the running turn, and takes it when that turn ends (scenario 16)', async () => {
+    await anIdleCloudShip();
+    await aPrompt('Go on with PR 12');
+    await aMessage(REVIEW);
+
+    expect(await aPrompt(WAKE)).toBe('');
+    expect(await aToolCall()).toBe('');
+    expect(await states()).toEqual(['pending']);
+
+    expect(await aTurnEnd()).toContain(REVIEW);
+  });
+
+  it('does not stop the turn for a forced message, and takes it first when the turn ends (scenario 17)', async () => {
+    await anIdleCloudShip();
+    await aPrompt('Go on with PR 12');
+    await aMessage(REVIEW);
+    await aMessage(MERGE, true);
+
+    expect(await aPrompt(WAKE)).toBe('');
+    expect(await aToolCall()).toBe('');
+
+    expect(await aTurnEnd()).toContain(MERGE);
+    expect(await aTurnEnd()).toContain(REVIEW);
+  });
+
+  it('crews a lost ship again from the crew line alone, in the same session, which gets the waiting message (4.7)', async () => {
+    await anIdleCloudShip();
+    await aMessage(REVIEW);
+    const recrewed = unwrap(await useCases.recrewShip(argo, { shipId }));
+
+    expect(await aPrompt(crewLine(secretOf(recrewed.secret)))).toContain('the plugin registered this session from the crew line');
+
+    expect(await aTurnEnd()).toContain(REVIEW);
+    expect(await theShip()).toMatchObject({ status: 'crewed', location: { kind: 'CLOUD' } });
+    expect(await theReport()).toMatchObject({ details: { cloudSession: { id: SESSION_ID } } });
+  });
+
+  it('crews a lost ship again when its VM was replaced and no file of the crew before is left (4.7)', async () => {
+    await anIdleCloudShip();
+    await aMessage(REVIEW);
+    home = aFolder('aeolus-home-');
+    data = aFolder('aeolus-data-');
+    const recrewed = unwrap(await useCases.recrewShip(argo, { shipId }));
+
+    await aPrompt(crewLine(secretOf(recrewed.secret)));
+
+    expect(await aTurnEnd()).toContain(REVIEW);
+  });
+});
