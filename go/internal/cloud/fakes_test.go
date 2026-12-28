@@ -409,6 +409,11 @@ func (w *world) waits(shipID string, waiting int) {
 	w.fleet.ships[shipID].OpenDeliveries, w.fleet.ships[shipID].InFlightDeliveries = waiting, 0
 }
 
+// crewHolds is the ship's crew holding deliveries it took and did not confirm, with none pending.
+func (w *world) crewHolds(shipID string, held int) {
+	w.fleet.ships[shipID].OpenDeliveries, w.fleet.ships[shipID].InFlightDeliveries = held, held
+}
+
 // seen is the ship's session calling the fleet now.
 func (w *world) seen(shipID string) {
 	w.fleet.ships[shipID].LastSeenAt = w.now
