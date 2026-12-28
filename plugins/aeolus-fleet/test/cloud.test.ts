@@ -542,6 +542,25 @@ describe('the messages of a cloud ship: its hooks take them when a turn starts o
     expect(contextOf(await aPrompt(WAKE))).toContain(workOf(SECOND));
   });
 
+  it('leaves what waits to the next wake when the fleet keeps answering a message it gave up', { timeout: 120_000 }, async () => {
+    const stub = await anIdleCloudShip({ '/api/v1/ship/pushReceive': [receiving(aDelivery(FIRST))], '/api/v1/ship/handed': [ok({ state: 'undeliverable' })] });
+
+    expect((await aPrompt(WAKE)).stdout).toBe('');
+
+    expect(callsTo(stub, 'pushReceive')).toHaveLength(10);
+  });
+
+  it('leaves the messages of a folder a trierarch crews on its own computer to that trierarch', async () => {
+    const stub = await aFleet({ '/api/v1/ship/pushReceive': [receiving(aDelivery(FIRST))] });
+    await crewedBefore(stub);
+    const onAComputer = { CLAUDE_CODE_REMOTE: '', CLAUDE_CODE_REMOTE_SESSION_ID: '' };
+
+    expect((await aPrompt('go on', onAComputer)).stdout).toBe('');
+    expect((await aTurnEnds(onAComputer)).stdout).toBe('');
+
+    expect(callsTo(stub, 'pushReceive')).toEqual([]);
+  });
+
   it('takes a forced message before one the store still holds', async () => {
     await anIdleCloudShip({
       '/api/v1/ship/pushReceive': [receiving(aDelivery(FIRST)), receiving(aDelivery(SECOND, { isForced: true })), receiving()],
@@ -586,7 +605,7 @@ describe('the messages of a cloud ship: its hooks take them when a turn starts o
     expect((await run('aeolus-identity.sh', { args: ['turn'] })).status).toBe(1);
   });
 
-  describe('Claude Code ends a turn its Stop hooks kept open 8 times in a row without a tool call, or CLAUDE_CODE_STOP_HOOK_BLOCK_CAP times', () => {
+  describe('Claude Code ends a turn its Stop hooks kept open 8 times in a row without a tool call, or CLAUDE_CODE_STOP_HOOK_BLOCK_CAP times', { timeout: 120_000 }, () => {
     const many = Array.from({ length: 12 }, (_, at) => receiving(aDelivery(`dlv_01m4raygfdtsjfbnmpvqjzns${String(at).padStart(2, '0')}`)));
     /** How many of so many turn ends in a row the Stop hook kept the turn open at. */
     const keptOpen = async (times: number, env: Record<string, string> = {}) => {
@@ -595,7 +614,7 @@ describe('the messages of a cloud ship: its hooks take them when a turn starts o
       return kept.filter((reason) => reason !== '').length;
     };
 
-    it('takes no ninth message in a row, so none is acknowledged that the turn never gets', { timeout: 120_000 }, async () => {
+    it('takes no ninth message in a row, so none is acknowledged that the turn never gets', async () => {
       const stub = await anIdleCloudShip({ '/api/v1/ship/pushReceive': many });
       await aPrompt(WAKE);
 
