@@ -223,6 +223,18 @@ func TestTheSignInIsReadAtMostOnceAMinute(t *testing.T) {
 	equal(t, "the reads of the sign-in once a minute passed", w.sessions.signInReads, 2)
 }
 
+func TestTheSignInIsReadAsOftenAsItsShortenedIntervalSays(t *testing.T) {
+	w := aWorld(t)
+	w.pass.SignInInterval = 10 * time.Second
+
+	w.run()
+	w.runs(5 * time.Second)
+	equal(t, "the reads of the sign-in within its interval", w.sessions.signInReads, 1)
+
+	w.runs(5 * time.Second)
+	equal(t, "the reads of the sign-in once its interval passed", w.sessions.signInReads, 2)
+}
+
 func TestSwitchedOffItGivesANewRequestBackAndOffersNothing(t *testing.T) {
 	w := aWorld(t)
 	w.configuration.Enabled = false
