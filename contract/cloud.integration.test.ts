@@ -117,7 +117,10 @@ describe('a cloud trierarch, alone on its computer', () => {
     const session = await aRunningCloudShip({ fleet, machine }, { shipId: scout });
 
     const page = claudeCloudOf(machine).pageOf(session.id);
-    expect(await cloudStatus()).toMatchObject({ process: { isRunning: true }, isEnabled: true, caps: { used: 1, cap: 10 }, ships: [{ shipId: scout, name: 'scout', status: 'running', sessionLink: page }] });
+    // The pass writes the status to the fleet first and saves it on the computer right after.
+    await expect
+      .poll(() => cloudStatus(), { timeout: 3 * PASSES_MS })
+      .toMatchObject({ process: { isRunning: true }, isEnabled: true, caps: { used: 1, cap: 10 }, ships: [{ shipId: scout, name: 'scout', status: 'running', sessionLink: page }] });
     const list = await machine.trierarch(['list', '--json']);
     expect(JSON.parse(list.stdout)).toEqual([expect.objectContaining({ shipId: scout, state: 'running', harness: CLOUD_HARNESS, session: page })]);
     const status = await machine.trierarch(['status']);
