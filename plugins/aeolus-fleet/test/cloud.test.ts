@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -644,5 +644,71 @@ describe('the messages of a cloud ship: its hooks take them when a turn starts o
       expect(contextOf(await aPrompt(WAKE))).toContain('the work of dlv_');
       expect(await keptOpen(1, cap)).toBe(1);
     });
+  });
+});
+
+describe('a cloud ship at work is seen by the fleet: one call at a tool call when its last one is older than 5 minutes', () => {
+  const aToolCall = (payload: Record<string, unknown> = {}) =>
+    aHook('aeolus-handover.sh', { payload: { hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: '/tmp/x' }, ...payload } });
+  /** The ship's last fleet call was so many seconds ago. */
+  async function theLastCallWas(secondsAgo: number): Promise<void> {
+    writeFileSync((await identityFile()).replace(/\.identity$/, '.called'), `${String(Math.floor(Date.now() / 1000) - secondsAgo)}\n`);
+  }
+  async function aCloudShipAtWork(routes: Readonly<Record<string, readonly StubAnswer[]>> = {}): Promise<StubFleet> {
+    const stub = await aFleet(routes);
+    await aPrompt(crewLine(stub));
+    stub.calls.length = 0;
+    return stub;
+  }
+
+  it('calls the fleet once, and not again within the next 5 minutes', async () => {
+    const stub = await aCloudShipAtWork();
+    await theLastCallWas(301);
+
+    expect(await aToolCall()).toMatchObject({ status: 0, stdout: '' });
+    await aToolCall();
+
+    expect(stub.calls.map(({ method, path, authorization }) => [method, path, authorization])).toEqual([['GET', '/api/v1/ship/whoami', `Bearer ${CREW_TOKEN}`]]);
+  });
+
+  it('calls nothing while the last call is younger, whichever call it was', async () => {
+    const stub = await aCloudShipAtWork();
+    await theLastCallWas(280);
+    await aToolCall();
+    await theLastCallWas(301);
+    await run('aeolus-fleet.sh', { args: ['report', '{"state":"working"}'] });
+    await aToolCall();
+
+    expect(stub.calls.map(({ path }) => path)).toEqual(['/api/v1/ship/report']);
+  });
+
+  it("calls at a sub-agent's tool call too: the ship is at work", async () => {
+    const stub = await aCloudShipAtWork();
+    await theLastCallWas(301);
+
+    await aToolCall({ agent_id: 'a1b2c3' });
+
+    expect(callsTo(stub, 'whoami')).toHaveLength(1);
+  });
+
+  it('calls again at the next tool call when the fleet did not answer', async () => {
+    const stub = await aCloudShipAtWork({ '/api/v1/ship/whoami': [whoami, { status: 500, body: {} }, whoami] });
+    await theLastCallWas(301);
+
+    await aToolCall();
+    await aToolCall();
+    await aToolCall();
+
+    expect(callsTo(stub, 'whoami')).toHaveLength(2);
+  });
+
+  it('calls nothing for a cloud session crewed by hand, whose watcher calls the fleet', async () => {
+    const stub = await aFleet();
+    await run('aeolus-identity.sh', { args: ['write', stub.url, SHIP_ID, 'scout'], stdin: CREW_TOKEN });
+    await theLastCallWas(301);
+
+    await aToolCall();
+
+    expect(stub.calls).toEqual([]);
   });
 });

@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -234,5 +234,23 @@ describe('a cloud ship on a real fleet: its messages', () => {
     await aPrompt(crewLine(secretOf(recrewed.secret)));
 
     expect(await aTurnEnd()).toContain(REVIEW);
+  });
+});
+
+describe('a cloud ship on a real fleet: at work it is seen', () => {
+  it('moves when the fleet last saw it at a tool call, once its last call is older than 5 minutes', async () => {
+    await aPrompt(crewLine(await aSecret(), 'Review PR 12'));
+    const tenMinutesAgo = new Date(Date.now() - 10 * 60_000);
+    await database.lease.updateMany({ where: { shipId }, data: { lastSeenAt: tenMinutesAgo } });
+    await aToolCall();
+    expect(await theShip()).toMatchObject({ lastSeenAt: tenMinutesAgo });
+
+    // The plugin keeps when it last called beside the turn marker.
+    const identity = (await start('aeolus-identity.sh', { args: ['path'], env: { AEOLUS_FOLDER: folder, AEOLUS_DATA: data } })).trim();
+    writeFileSync(identity.replace(/\.identity$/, '.called'), `${String(Math.floor(tenMinutesAgo.getTime() / 1000))}\n`);
+    await aToolCall();
+
+    const { lastSeenAt } = z.object({ lastSeenAt: z.date() }).parse(await theShip());
+    expect(lastSeenAt.getTime()).toBeGreaterThan(Date.now() - 60_000);
   });
 });

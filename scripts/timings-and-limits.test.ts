@@ -22,3 +22,10 @@ it('documents the hold event log only under trierarch timings and limits', () =>
   expect(plugin).toBeDefined();
   expect(plugin).not.toContain('`eventLogLimit`');
 });
+
+it('documents how often a cloud ship at work calls the fleet, with the setting its script reads', () => {
+  const timings = readFileSync(new URL('../docs/timings-and-limits.md', import.meta.url), 'utf8');
+  const library = readFileSync(new URL('../plugins/aeolus-fleet/scripts/aeolus-lib.sh', import.meta.url), 'utf8');
+  expect(library).toContain('AEOLUS_SEEN_SECONDS="${AEOLUS_SEEN_SECONDS:-300}"');
+  expect(timings).toMatch(/\| 5 minutes \| [^|]*cloud ship[^|]* \| [^|]*`AEOLUS_SEEN_SECONDS` \|/);
+});
