@@ -34,6 +34,7 @@ import (
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/attestation"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/claudecode"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/cli"
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/cloud"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/codex"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/config"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/container"
@@ -218,6 +219,15 @@ func main() {
 		StartedAt:  startedAt,
 		Stdin:      os.Stdin,
 		Stderr:     os.Stderr,
+		CloudSignedIn: func() (bool, error) {
+			return claudeProgram(environ).SignedIn(context.Background())
+		},
+		NewCloudPass: func(at paths.Paths, kept crew.File, configuration cloud.Configuration, configurationFile string) (func(ctx context.Context) error, error) {
+			return newCloudPass(at, kept, configuration, configurationFile, timed, environ)
+		},
+		CloudTrusted: func(at paths.Paths) receiving.Keeper { return cloudTrustedRepositories(at) },
+		StartCloud:   func() (cli.CloudProcess, error) { return startCloud(program, environ) },
+		ParentGone:   parentGoneOf(environ, os.Args[1:], os.Stdin),
 		Detect: func(at paths.Paths, harnesses []string, by detection.By) (detection.Detected, error) {
 			warn := func(line string) { fmt.Fprintln(os.Stderr, line) }
 			configured, _ := config.Load(at.Config)

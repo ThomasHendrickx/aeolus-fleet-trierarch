@@ -1,6 +1,7 @@
 // Package timings is the trierarch's timings that only the contract suite
-// shortens: the pass interval, init's wait for one stable service process and
-// the first restart delay. Without the test timing setting each is its
+// shortens: the pass interval, init's wait for one stable service process, the
+// first restart delay, and the cloud trierarch's waits for a session to
+// register and for a wake. Without the test timing setting each is its
 // production value.
 package timings
 
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/cloud"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/reconciler"
 )
 
@@ -29,6 +31,10 @@ type Timings struct {
 	InitStability time.Duration
 	// FirstRestartDelay is the wait before the first restart of a session that died.
 	FirstRestartDelay time.Duration
+	// CloudRegister is how long a started cloud session has to register its ship.
+	CloudRegister time.Duration
+	// CloudWake is how long a wake of a cloud session stays out.
+	CloudWake time.Duration
 }
 
 // Of is the timings the environment gives: each production value divided by the test timing setting, or the production values when the setting is not a whole number above one.
@@ -42,5 +48,5 @@ func Of(environ []string) Timings {
 		}
 	}
 	by := time.Duration(divisor)
-	return Timings{PassInterval: PassInterval / by, InitStability: InitStability / by, FirstRestartDelay: reconciler.RestartDelays[0] / by}
+	return Timings{PassInterval: PassInterval / by, InitStability: InitStability / by, FirstRestartDelay: reconciler.RestartDelays[0] / by, CloudRegister: cloud.RegisterWindow / by, CloudWake: cloud.WakeWindow / by}
 }
