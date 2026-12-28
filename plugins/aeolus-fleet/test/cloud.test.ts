@@ -336,3 +336,77 @@ describe('no watcher in a cloud session a trierarch crews', () => {
     expect(await aHook('aeolus-stop.sh', { payload: { hook_event_name: 'Stop', stop_hook_active: false } })).toMatchObject({ status: 0, stdout: '' });
   });
 });
+
+describe("the session's id in the ship's report", () => {
+  const CLOUD_SESSION = { cloudSession: { id: SESSION_ID } };
+  const reportsOf = (stub: StubFleet) => callsTo(stub, 'report').map(({ body }): unknown => JSON.parse(body));
+  const aToolCall = () => aHook('aeolus-handover.sh', { payload: { hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: '/tmp/x' } } });
+
+  it('reports working, crewed on Claude Code cloud and the session id once the crew line registered the ship', async () => {
+    const stub = await aFleet();
+
+    await aPrompt(`${crewLine(stub)}\n\nReview PR 12`);
+
+    expect(reportsOf(stub)).toEqual([{ state: 'working', note: 'crewed on Claude Code cloud', detailsPatch: CLOUD_SESSION }]);
+    expect(callsTo(stub, 'report')[0]?.authorization).toBe(`Bearer ${CREW_TOKEN}`);
+  });
+
+  it('reports the same when the crew command registered it', async () => {
+    const stub = await aFleet();
+
+    await run('aeolus-fleet.sh', { args: ['register', '--wake-by', 'trierarch', stub.url, SHIP_ID, SECRET, 'CLOUD'] });
+
+    expect(reportsOf(stub)).toEqual([{ state: 'working', note: 'crewed on Claude Code cloud', detailsPatch: CLOUD_SESSION }]);
+  });
+
+  it.each([
+    { given: 'no details', report: { state: 'idle', note: 'done' }, sent: { state: 'idle', note: 'done', detailsPatch: CLOUD_SESSION } },
+    { given: 'nothing at all', report: {}, sent: { detailsPatch: CLOUD_SESSION } },
+    { given: 'details set whole', report: { state: 'working', details: { branch: 'main', nested: { details: {} } } }, sent: { state: 'working', details: { branch: 'main', nested: { details: {} }, ...CLOUD_SESSION } } },
+    { given: 'empty details', report: { details: {}, state: 'working' }, sent: { details: CLOUD_SESSION, state: 'working' } },
+    { given: 'cleared details', report: { state: 'working', details: null }, sent: { state: 'working', details: CLOUD_SESSION } },
+    { given: 'a details patch', report: { state: 'working', detailsPatch: { branch: null } }, sent: { state: 'working', detailsPatch: { branch: null, ...CLOUD_SESSION } } },
+    { given: 'a patch that clears the details', report: { state: 'working', detailsPatch: null }, sent: { state: 'working', details: CLOUD_SESSION } },
+    { given: 'another session id', report: { state: 'working', detailsPatch: { cloudSession: { id: 'cse_other' } } }, sent: { state: 'working', detailsPatch: CLOUD_SESSION } },
+    { given: 'a note that names the details', report: { state: 'working', note: 'set "detailsPatch": null }' }, sent: { state: 'working', note: 'set "detailsPatch": null }', detailsPatch: CLOUD_SESSION } },
+  ])('carries the session id in every later report, given $given', async ({ report, sent }) => {
+    const stub = await aFleet();
+    await crewedBefore(stub);
+
+    expect((await run('aeolus-fleet.sh', { args: ['report', '-'], stdin: JSON.stringify(report, undefined, 2) })).status).toBe(0);
+
+    expect(reportsOf(stub)).toEqual([sent]);
+  });
+
+  it('carries no session id outside a cloud session, nor for a cloud session crewed by hand', async () => {
+    const stub = await aFleet();
+    const report = { args: ['report', '{"state":"working"}'] };
+    await crewedBefore(stub);
+    await run('aeolus-fleet.sh', { ...report, env: { CLAUDE_CODE_REMOTE: '', CLAUDE_CODE_REMOTE_SESSION_ID: '' } });
+    await run('aeolus-identity.sh', { args: ['write', stub.url, SHIP_ID, 'scout'], stdin: CREW_TOKEN });
+    await run('aeolus-fleet.sh', report);
+
+    expect(reportsOf(stub)).toEqual([{ state: 'working' }, { state: 'working' }]);
+  });
+
+  it('reports the session id again at the next tool call while the fleet has not taken it, then no more', async () => {
+    const stub = await aFleet({ '/api/v1/ship/report': [{ status: 500, body: {} }, ok()] });
+    await aPrompt(crewLine(stub));
+
+    await aToolCall();
+    await aToolCall();
+
+    const first = { state: 'working', note: 'crewed on Claude Code cloud', detailsPatch: CLOUD_SESSION };
+    expect(reportsOf(stub)).toEqual([first, first]);
+  });
+
+  it("never reports over the session's own report once the fleet took the session id with that one", async () => {
+    const stub = await aFleet({ '/api/v1/ship/report': [{ status: 500, body: {} }, ok()] });
+    await aPrompt(crewLine(stub));
+    await run('aeolus-fleet.sh', { args: ['report', '{"state":"blocked","note":"waits for CI"}'] });
+
+    await aToolCall();
+
+    expect(reportsOf(stub).at(-1)).toEqual({ state: 'blocked', note: 'waits for CI', detailsPatch: CLOUD_SESSION });
+  });
+});
