@@ -94,7 +94,7 @@ async function aPrompt(prompt: string): Promise<string> {
   return stdout === '' ? '' : promptOutput.parse(JSON.parse(stdout)).hookSpecificOutput.additionalContext;
 }
 
-/** The first message of the trierarch: the crew line with a fresh secret, then the first prompt, when there is one. */
+/** The message of the trierarch that crews the ship: the crew line with a fresh secret, then the first prompt, when there is one. */
 function crewLine(secret: string, firstPrompt?: string): string {
   return `/aeolus-fleet:crew ${fleetUrl} ${shipId} ${secret} --wake-by trierarch${firstPrompt === undefined ? '' : `\n\n${firstPrompt}`}`;
 }

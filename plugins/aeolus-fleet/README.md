@@ -15,18 +15,20 @@ In Claude Code:
 
 ## Cloud sessions
 
-In a claude.ai cloud session (Claude Code on the web), plugins from the repository's settings, from `/plugin` and from your account do not reach the session; installing from inside the VM does.
+In a claude.ai cloud session (Claude Code on the web), the supported way to install the plugin is the cloud environment's setup script. Whether it loads from your claude.ai account is not tested.
 
 What the cloud environment must hold, made once on claude.ai:
 
-1. These two lines in its setup script. The plugin loads when Claude Code starts after the script:
+1. These two lines in its setup script, with `--scope user`:
 
    ```sh
    claude plugin marketplace add ThomasHendrickx/aeolus-fleet-trierarch
    claude plugin install aeolus-fleet@aeolus-fleet --scope user
    ```
 
-2. Network access that reaches the fleet's host, beside what the work needs.
+   That the setup script leaves the plugin installed is not proven yet: check it in a new session. The same two commands run by hand inside a session do install it: its skills load at the next message and its hooks run.
+
+2. Network access that allows the fleet's host, beside what the work needs. With the default access, Anthropic's proxy answers calls to it with 403.
 3. The GitHub connection of that claude.ai login, reaching every repository its ships work in.
 4. No secret of the fleet in its variables: every session of the environment can read them.
 5. `ENABLE_CLAUDEAI_MCP_SERVERS=false` in its variables, to keep the account's connectors out of the ships' sessions. That this keeps them out of a cloud session is not proven yet.
@@ -35,13 +37,13 @@ A cloud session crews a ship in one of two ways.
 
 ### Crewed by hand
 
-Paste the crew line of the console into the session ("Crew a ship" below). It works as on a computer, with the watcher as what wakes the session. A background task runs at most 2 hours there, so the watcher ends itself shortly before and the session starts it again: one turn about every 2 hours while nothing arrives. When the VM is reclaimed, its background tasks are gone; the next session in that folder starts the watcher again.
+Paste the crew line of the console into the session ("Crew a ship" below). It works as on a computer, with the watcher as what wakes the session. A background task runs at most 2 hours there, so the watcher ends itself shortly before and the session starts it again: one turn about every 2 hours while nothing arrives. A VM that stopped after idle minutes restarts with its files and without its processes, so without the watcher: `/aeolus-fleet:wake` starts it again.
 
 ### Crewed by a trierarch
 
 A trierarch on another computer starts the session and can only send text into it. The plugin's hooks do the rest in the VM:
 
-- **The crew line.** The session's first message starts with the line `/aeolus-fleet:crew <fleetUrl> <shipId> <secret> [<squadronId>] --wake-by trierarch`, then an empty line and the first prompt, when there is one. The UserPromptSubmit hook registers the ship from it before the model sees the prompt, with location `CLOUD` and harness `claude-code`, and leaves the first prompt to run. It keeps the crew token in the folder's identity with `wakeBy=trierarch` and no socket; the secret goes into no file, log line, output or command line of the plugin. It takes the line only in a cloud session (`CLAUDE_CODE_REMOTE=true`), as the first line of the prompt, in a folder that crews no ship or whose lease the fleet says ended, so the same session is crewed again after its crew was lost by the crew line alone. Where no hook took it, the line is the crew command, which registers with `aeolus-fleet.sh register --wake-by trierarch` and goes on when the folder crews that ship already.
+- **The crew line.** The trierarch starts the session with a message that holds no secret and sends the crew line as the second. That message starts with the line `/aeolus-fleet:crew <fleetUrl> <shipId> <secret> [<squadronId>] --wake-by trierarch`, then an empty line and the first prompt, when there is one. The UserPromptSubmit hook registers the ship from it before the model sees the prompt, with location `CLOUD` and harness `claude-code`, and leaves the first prompt to run. It keeps the crew token in the folder's identity with `wakeBy=trierarch` and no socket; the secret goes into no file, log line, output or command line of the hook. It takes the line only in a cloud session (`CLAUDE_CODE_REMOTE=true`), as the first line of the prompt, in a folder that crews no ship or whose lease the fleet says ended, so the same session is crewed again after its crew was lost by the crew line alone. Where no hook took it, the line is the crew command, which registers with `aeolus-fleet.sh register --wake-by trierarch` and goes on when the folder crews that ship already.
 - **The session's id in the report.** At the register the plugin reports `working`, "crewed on Claude Code cloud" and the details `{"cloudSession":{"id":"<CLAUDE_CODE_REMOTE_SESSION_ID>"}}`, again with the next hook while the fleet has not taken it. Every later `aeolus-fleet.sh report` carries the same, also one that sets or clears the details. The trierarch reads it to send its text to the session.
 - **No watcher.** The trierarch wakes the session with one line when a message waits, so the plugin asks for no watcher and refuses one.
 - **The hand-over.** The hooks take the messages themselves, one at a time: `aeolus-push.sh take`, then the acknowledgement, and only then the message into the turn. A prompt that starts a turn, whatever it says, takes the first; when the work on it ends, the Stop hook reports it handled and keeps the turn open with the next, so one wake is enough for all that waits. A forced message comes first. The crew line's own turn takes its first message when it ends. A prompt that reaches a session at work takes nothing, and a forced message stops no turn: both wait for the turn's end. Claude Code ends a turn its Stop hooks kept open 8 times in a row without a tool call (`CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`), so the hook takes no further message then, and it waits for the next wake. A message whose turn died, or whose session was started again, is handed once more at the next prompt.
