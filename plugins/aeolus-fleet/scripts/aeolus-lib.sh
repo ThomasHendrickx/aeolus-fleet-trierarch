@@ -1613,3 +1613,36 @@ aeolus_take_message() {
   done
   return 1
 }
+
+# How long a cloud ship at work may go without a fleet call, in seconds: its
+# trierarch takes a ship the fleet has not seen for 10 minutes after a wake as
+# lost.
+AEOLUS_SEEN_SECONDS="${AEOLUS_SEEN_SECONDS:-300}"
+
+# When the fleet last answered a call of a cloud ship: seconds since the epoch.
+aeolus_called_file() {
+  local folder dir
+  folder="$(aeolus_folder)" || return 1
+  dir="$(aeolus_ships_dir)" || return 1
+  printf '%s/%s.called' "$dir" "$(aeolus_key "$folder")"
+}
+
+# Keeps that the fleet just answered a call.
+aeolus_mark_called() {
+  local file
+  file="$(aeolus_called_file)" || return 0
+  date +%s > "$file" 2>/dev/null || true
+}
+
+# Calls the fleet once when the last call it answered is older than
+# AEOLUS_SEEN_SECONDS, so a cloud ship at work counts as seen. Any call with the
+# crew token does; whoami is the one that only reads. Bounded as an
+# acknowledgement is; one not answered goes again at the next tool call.
+aeolus_stay_seen() {
+  local last
+  last="$(cat "$(aeolus_called_file)" 2>/dev/null)"
+  [ "$(($(date +%s) - ${last:-0}))" -ge "$AEOLUS_SEEN_SECONDS" ] || return 0
+  AEOLUS_CALL_MAX_SECONDS="${AEOLUS_CONFIRM_SECONDS:-3}" AEOLUS_BUSY_WAITS='' \
+    "$(dirname "${BASH_SOURCE[0]}")/aeolus-fleet.sh" whoami >/dev/null 2>&1
+  return 0
+}

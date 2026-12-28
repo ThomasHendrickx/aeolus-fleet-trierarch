@@ -281,7 +281,10 @@ register() {
   # printf is a builtin: the token reaches the identity script on stdin, on no command line (#822).
   printf '%s\n' "$token" | "$(dirname "$0")/aeolus-identity.sh" write ${wake_by:+--wake-by "$wake_by"} "$fleet_url" "$ship_id" "$name" ${squadron:+"$squadron"} >/dev/null || exit 1
   # A session registers inside a turn: no prompt that reaches it before that turn ends starts one.
-  [ -z "$wake_by" ] || aeolus_mark_turn busy
+  if [ -n "$wake_by" ]; then
+    aeolus_mark_turn busy
+    aeolus_mark_called
+  fi
   # The trierarch reads the session's id in the ship's report, to wake it.
   if [ -n "$(aeolus_cloud_session_details "$(aeolus_identity_read "$identity")")" ]; then
     : > "$(aeolus_session_unreported_file)"
@@ -386,6 +389,7 @@ if lease_ended && [ -n "$current" ] && [ "$current" != "$token" ]; then
   call_fleet "$method" "/api/v1/ship/${command}" "$token" "$input"
 fi
 [ "$status" = 200 ] || refused "$command" "$token"
+! aeolus_is_cloud_ship "$identity_text" || aeolus_mark_called
 # A fetched file is whole: it goes to its path, and the call says where.
 if [ "$command" = media ]; then
   mv "$answer_file" "$media_path" || exit 2
