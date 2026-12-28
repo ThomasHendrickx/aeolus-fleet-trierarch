@@ -105,6 +105,8 @@ type State struct {
 	Entries map[string]Entry `json:"entries"`
 	// FailedStarts are the failed starts since a start last succeeded (aeolus-fleet#853).
 	FailedStarts *failedstarts.Starts `json:"failedStarts,omitempty"`
+	// Refused are the requests the fleet did not take back, by ship, each at the settings version it was given back for.
+	Refused map[string]int `json:"refused,omitempty"`
 }
 
 // Entry is a ship the cloud trierarch crews.

@@ -217,16 +217,6 @@ func (s *fakeSessions) lastSessionID() string {
 	return fmt.Sprintf("cse_%d", len(s.starts))
 }
 
-func (s *fakeSessions) sentInto(sessionID string) []string {
-	lines := []string{}
-	for _, each := range s.sent {
-		if each.SessionID == sessionID {
-			lines = append(lines, each.Text)
-		}
-	}
-	return lines
-}
-
 type checkout struct {
 	Repository string
 	Ref        string
@@ -367,15 +357,6 @@ func (w *world) crewed(shipID string, change ...func(*reconciler.Request)) strin
 		w.t.Fatalf("%s is %s after its session registered, want running", shipID, status)
 	}
 	return sessionID
-}
-
-// waits is how many deliveries wait for the ship, none held by its crew.
-func (w *world) waits(shipID string, waiting int) {
-	w.fleet.ships[shipID].OpenDeliveries, w.fleet.ships[shipID].InFlightDeliveries = waiting, 0
-}
-
-func (w *world) seen(shipID string) {
-	w.fleet.ships[shipID].LastSeenAt = w.now
 }
 
 func (w *world) state() State {
