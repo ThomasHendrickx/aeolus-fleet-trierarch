@@ -46,7 +46,7 @@ Everything of the trierarch lives under `~/.aeolus/trierarch/`.
 | What the last successful pass saw: `passAt`, and watched ships' inbox counts and turns with their observation times, mode 600, written whole and atomically; no message content or credential | `~/.aeolus/trierarch/seen.json` | The trierarch, at the end of a successful pass |
 | What detection found per harness: its version, when it was detected and its models last confirmed, and its options (#365) | `~/.aeolus/trierarch/detected.json` | The trierarch: `init`, a start after a harness updated, `aeolus-trierarch detect` |
 | The running trierarch's pid and version, so `status` tells the running version from the installed one | `~/.aeolus/trierarch/running.json` | The trierarch, as it starts |
-| The cloud trierarch's files, none shared with the computer's own trierarch (trierarch.md, "Claude Code cloud"): `crew-token` (mode 600), `config.json`, `state.json` (per cloud ship its settings version, status, when its start was asked, its session's id and link, its new crews, and its last wake with what waited then; never a secret or a crew token), `running.json`, `trusted-repositories.json` and its clones in `repositories/<name>/`, each checked out at the ref a session starts on | `~/.aeolus/trierarch/cloud/` | `aeolus-trierarch init --cloud`, then the cloud process |
+| The cloud trierarch's files, none shared with the computer's own trierarch (trierarch.md, "Claude Code cloud"): `crew-token` (mode 600), `config.json`, `state.json` (per cloud ship its settings version, status, when its start and its crew line were asked, its session's id and link, its new crews, and its last wake with what waited then; never a secret or a crew token), `running.json`, `trusted-repositories.json` and its clones in `repositories/<name>/`, each checked out at the ref a session starts on | `~/.aeolus/trierarch/cloud/` | `aeolus-trierarch init --cloud`, then the cloud process |
 | Logs | `~/.aeolus/trierarch/logs/` on macOS; the user journal on Linux (`journalctl --user -u aeolus-trierarch`) | The trierarch's service |
 | A session's hold, one folder per ship: `hold.pid`, `hold.sock`, the harness's `session-id`, `harness-sessions`, the pid of each harness process the hold started, whose process session it leads, `events.jsonl` and its one rotated backup `events.jsonl.1`, holding harness output (for Copilot and Codex their stderr lines too, as `aeolus.stderr`), for a session on an API key its `proxy-token` (mode 600), the token the model proxy takes from it while its hold runs, for a session crewed with MCP servers its `mcp-access` (mode 600), its token at the MCP proxy, the servers it may reach and the fleet and plugin ship of the MCP configuration it started under, and for Claude Code and Copilot on the host its `mcp-config.json` (mode 600), the configuration `--mcp-config` or Copilot's `--additional-mcp-config` names (a container sees it read-only at the same path, the one file of that folder it sees), for a session given secret variables (Codex's token at the MCP proxy) on the host its `secret-env.json` (mode 600), whose values its hold hands the harness, and for a session in a container its `session.env` (mode 600), the model token and the session's environment, its secret variables too, its container is run with | `~/.aeolus/trierarch/sessions/<shipId>/` | The hold of that session |
 | The model proxy's `proxy.pid` and `port`: it listens on loopback on the same port across its starts (headless H16), the MCP proxy on the same port; and `key-states.json`, each harness's key state the vendor's answers set, for the key file it was said of (api keys K8), never a key | `~/.aeolus/trierarch/proxy/` | The model proxy |
@@ -179,7 +179,7 @@ One message per hand-over, given only while the turn marker says idle, whenever 
 
 ### A cloud ship, from request to release
 
-A cloud trierarch is the same binary as a second process: `run` keeps `aeolus-trierarch cloud` once `cloud/` holds a crew token, on a pipe, so the cloud process ends when `run` stops it or is gone. Its pass is the `cloud` package, a function of the crew requests assigned to it, its saved state and what `fleet/ship` answers for each ship; `cloudsession` is its one adapter on the `claude` program (signed in, start a session, send into a session), and `cloud`'s clones check a trusted repository out before a start. It runs no hold, no socket, no proxy and no worktree: the session is Anthropic's, and the aeolus-fleet plugin's hooks in its VM hold the ship's crew token and take its messages.
+A cloud trierarch is the same binary as a second process: `run` keeps `aeolus-trierarch cloud` once `cloud/` holds a crew token, on a pipe, so the cloud process ends when `run` stops it or is gone. Its pass is the `cloud` package, a function of the crew requests assigned to it, its saved state and what `fleet/ship` answers for each ship; `cloudsession` is its one adapter on the `claude` program (signed in, start a session in a terminal of its own, send into a session on standard input), and `cloud`'s clones check a trusted repository out before a start. It runs no hold, no socket, no proxy and no worktree: the session is Anthropic's, and the aeolus-fleet plugin's hooks in its VM hold the ship's crew token and take its messages.
 
 ```mermaid
 sequenceDiagram
@@ -197,13 +197,17 @@ sequenceDiagram
   alt names another harness, sub-repositories, switched off, or not signed in to claude.ai
     T->>F: give back, with the reason
   end
-  T->>F: status crewing, getStartingPrompt(shipId) (crew:run)
+  T->>F: status crewing
   T->>T: check its clone out at the request's ref
-  T->>C: claude --cloud, the crew line and the first prompt on standard input
+  T->>C: claude --cloud in a terminal of its own, a first message that holds no secret
   alt the program refuses, the third time in a row
     T->>F: give back, with the program's reason
   end
   C->>X: start on the clone's repository and branch
+  C->>T: the session
+  T->>F: getStartingPrompt(shipId) (crew:run)
+  T->>C: claude -p --cloud with the session's id, the crew line and the first prompt on standard input
+  C->>X: the second message
   X->>H: UserPromptSubmit: the crew line
   H->>F: register with the secret (location CLOUD), report details cloudSession.id
   loop each pass
