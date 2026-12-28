@@ -117,6 +117,28 @@ func TestInitCloudRegistersTheCloudTrierarchWritesItsFolderAndInstallsTheService
 	}
 }
 
+func TestInitCloudTrustsTheFolderOfItsClonesForTheClaudeProgram(t *testing.T) {
+	machine, _, _, _ := aCloudMain(t)
+	at := paths.Of(machine.HomeDirectory, "")
+	claudeCode := &aClaudeCode{}
+	machine.ClaudeCode = func(string, string) ClaudeCode { return claudeCode }
+
+	output, code := Main(cloudSetupWords(), machine)
+
+	if code != 0 {
+		t.Fatalf("init --cloud answered %q, %d", output, code)
+	}
+	if !reflect.DeepEqual(claudeCode.trusted, []string{at.Cloud.Repositories}) {
+		t.Errorf("the claude program trusts %v, want the folder of the cloud trierarch's clones, %s: a start in a folder it does not trust stops to ask", claudeCode.trusted, at.Cloud.Repositories)
+	}
+	if claudeCode.isOnboardingComplete {
+		t.Error("init --cloud completed the claude program's onboarding, which the person who signs it in to claude.ai does")
+	}
+	if want := "The claude program trusts " + at.Cloud.Repositories + ", where the cloud trierarch keeps its clones: a start there asks no trust question."; !strings.Contains(output, want) {
+		t.Errorf("init --cloud said %q, want it to say %q", output, want)
+	}
+}
+
 func TestInitCloudOnAComputerWithATrierarchLeavesItsFilesAndItsServiceAlone(t *testing.T) {
 	machine, installed, _, _ := aCloudMain(t)
 	Main(setupWords(), machine)
