@@ -233,6 +233,31 @@ func TestStartRefusedAnswersTheProgramsLastLineAsPlainText(t *testing.T) {
 	}
 }
 
+// Scenario 5: a session the program made is never started a second time.
+func TestStartThatEndedWithAFailureAfterItNamedItsSessionAnswersThatSession(t *testing.T) {
+	program, _ := terminalStandIn(t, `echo 'Created cloud session session_01HJKLMNOPQRSTUVWXYZ'; echo 'Error: could not open the session in the browser.' >&2; exit 1`)
+	session, err := Program{Name: program}.Start(context.Background(), Start{Folder: t.TempDir(), Message: startMessage})
+	if err != nil {
+		t.Fatalf("Start() = %v for a program that named its session and then failed, want that session: it exists", err)
+	}
+	if session.ID != "session_01HJKLMNOPQRSTUVWXYZ" {
+		t.Errorf("Start() = session %q, want session_01HJKLMNOPQRSTUVWXYZ", session.ID)
+	}
+}
+
+// Scenario 5: a start that was cut short is no refusal, so it is not asked again.
+func TestStartEndedByASignalBeforeItNamedASessionIsNoRefusal(t *testing.T) {
+	program, _ := terminalStandIn(t, `echo 'Starting the cloud session...'; kill -KILL $$`)
+	_, err := Program{Name: program}.Start(context.Background(), Start{Folder: t.TempDir(), Message: startMessage})
+	if err == nil {
+		t.Fatal("Start() answered for a program a signal ended, want an error")
+	}
+	var refusal *Refusal
+	if errors.As(err, &refusal) {
+		t.Errorf("Start() = a refusal %q for a program a signal ended, want a failure: no one knows whether a session started", refusal.Reason)
+	}
+}
+
 func TestStartEndsAProgramThatDoesNotAnswerInTime(t *testing.T) {
 	program, _ := terminalStandIn(t, `sleep 30`)
 	started := time.Now()
