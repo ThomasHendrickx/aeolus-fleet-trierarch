@@ -92,6 +92,8 @@ type Pass struct {
 	ClaudeVersion string
 	Now           func() time.Time
 	Log           func(line string)
+	// SignInInterval is how often at most the claude program's sign-in is read; that of this package when zero.
+	SignInInterval time.Duration
 	// RegisterWindow is how long a started session has to register, and WakeWindow how long a wake stays out; those of this
 	// package when zero.
 	RegisterWindow time.Duration
@@ -150,11 +152,15 @@ func (p *Pass) Run(ctx context.Context) error {
 	return errors.Join(failures...)
 }
 
-// signedIn is whether the claude program is signed in to claude.ai, read at most once in SignInInterval. A sign-in that cannot be
+// signedIn is whether the claude program is signed in to claude.ai, read at most once in its interval. A sign-in that cannot be
 // read counts as none.
 func (p *Pass) signedIn(ctx context.Context) bool {
 	now := p.Now()
-	if p.isSignInRead && now.Sub(p.signInReadAt) < SignInInterval {
+	interval := p.SignInInterval
+	if interval == 0 {
+		interval = SignInInterval
+	}
+	if p.isSignInRead && now.Sub(p.signInReadAt) < interval {
 		return p.isSignedIn
 	}
 	isSignedIn, err := p.Sessions.SignedIn(ctx)

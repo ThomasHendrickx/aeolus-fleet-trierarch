@@ -132,6 +132,7 @@ func newCloudPass(at paths.Paths, kept crew.File, configuration cloud.Configurat
 		ClaudeVersion:     version,
 		Now:               time.Now,
 		Log:               logLine,
+		SignInInterval:    timed.CloudSignIn,
 		RegisterWindow:    timed.CloudRegister,
 		WakeWindow:        timed.CloudWake,
 	}
