@@ -21,6 +21,8 @@ export const HARNESS_VARIABLES = [
   'AEOLUS_SOCKET_TOKEN',
   'COPILOT_HOME',
   'CURSOR_PLUGIN_ROOT',
+  'CLAUDE_CODE_REMOTE',
+  'CLAUDE_CODE_REMOTE_SESSION_ID',
 ] as const;
 
 /** The caller's environment without its harness and crew variables, with the test's own variables set over it. */

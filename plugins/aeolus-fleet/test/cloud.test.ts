@@ -1,0 +1,338 @@
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+
+import { recordingEnvironment, recordingPath } from './command-lines.js';
+import { scriptEnvironment } from './script-environment.js';
+import { startRoutedStubFleet, type StubAnswer, type StubFleet } from './stub-fleet.js';
+
+// A Claude Code cloud session a trierarch on another computer crews: the
+// trierarch only sends text into it, and the plugin's hooks do the rest,
+// against a stub of the fleet's REST door.
+
+const SCRIPTS = fileURLToPath(new URL('../scripts/', import.meta.url));
+const CREW_TOKEN = 'aeolus_ct_v1_of_the_cloud_crew';
+const SECRET = 'aeolus_sk_v1_from_the_trierarch';
+const SHIP_ID = 'shp_01m3tbfspe96yf1rnr4ank9h1a';
+const OTHER_SHIP_ID = 'shp_01m4ajt7abh4rypkmdnjene67g';
+const SESSION_ID = 'cse_01Dw3PXhzqVbFSm8E2yGKT5a';
+/** What Claude Code sets in the VM of a cloud session. */
+const IN_THE_CLOUD = { CLAUDE_CODE_REMOTE: 'true', CLAUDE_CODE_REMOTE_SESSION_ID: SESSION_ID };
+
+let data: string;
+let folder: string;
+/** A throwaway home: the identities live under it, never in the real one. */
+let home: string;
+let fleet: StubFleet | undefined;
+
+beforeEach(() => {
+  data = mkdtempSync(join(tmpdir(), 'aeolus-data-'));
+  home = mkdtempSync(join(tmpdir(), 'aeolus-home-'));
+  folder = mkdtempSync(join(tmpdir(), 'aeolus-folder-'));
+});
+
+afterEach(async () => {
+  await fleet?.close();
+  fleet = undefined;
+  rmSync(data, { recursive: true, force: true });
+  rmSync(home, { recursive: true, force: true });
+  rmSync(folder, { recursive: true, force: true });
+});
+
+interface Run {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+function start(script: string, options: { args?: string[]; stdin?: string; env: Record<string, string> }): Promise<Run> {
+  const child = spawn('bash', [join(SCRIPTS, script), ...(options.args ?? [])], {
+    env: scriptEnvironment({ HOME: home, AEOLUS_BUSY_WAITS: '0 0 0 0', ...options.env }),
+  });
+  child.stdin.end(options.stdin ?? '');
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (chunk: Buffer) => {
+    stdout += chunk.toString('utf8');
+  });
+  child.stderr.on('data', (chunk: Buffer) => {
+    stderr += chunk.toString('utf8');
+  });
+  return new Promise((resolve) => {
+    child.on('close', (status) => {
+      resolve({ status, stdout, stderr });
+    });
+  });
+}
+
+/** A script as a command of the cloud session runs it: the SessionStart hook exported its folder and the data folder. */
+const run = (script: string, options: { args?: string[]; stdin?: string; env?: Record<string, string> } = {}) =>
+  start(script, { ...options, env: { CLAUDECODE: '1', AEOLUS_FOLDER: folder, AEOLUS_DATA: data, ...IN_THE_CLOUD, ...options.env } });
+
+/** A hook as Claude Code runs it in the VM. */
+const aHook = (script: string, { payload, env = {} }: { payload: Record<string, unknown>; env?: Record<string, string> }) =>
+  start(script, {
+    stdin: JSON.stringify({ session_id: 'c5858406-be86-46cd-8591-f4fb39b1fa61', cwd: folder, ...payload }),
+    env: { CLAUDE_PROJECT_DIR: folder, CLAUDE_PLUGIN_DATA: data, CLAUDE_PLUGIN_ROOT: '/plugin', ...IN_THE_CLOUD, ...env },
+  });
+
+const aPrompt = (prompt: string, env: Record<string, string> = {}) => aHook('aeolus-turn.sh', { payload: { hook_event_name: 'UserPromptSubmit', prompt }, env });
+
+/** The context a UserPromptSubmit hook added to the turn, or nothing. */
+const contextOf = (hookRun: Run) =>
+  hookRun.stdout === ''
+    ? ''
+    : z.object({ hookSpecificOutput: z.object({ hookEventName: z.literal('UserPromptSubmit'), additionalContext: z.string() }) }).parse(JSON.parse(hookRun.stdout)).hookSpecificOutput
+        .additionalContext;
+
+const ok = (body: unknown = {}): StubAnswer => ({ status: 200, body });
+const leaseEnded: StubAnswer = { status: 401, body: { code: 'LEASE_ENDED', message: 'The lease ended' } };
+const whoami = ok({ shipId: SHIP_ID, fleetId: 'flt_01m3tbfspe96yf1rnr4ank9h1c', name: 'scout', type: 'implementer' });
+
+/** A fleet that takes every call of a cloud crew, with nothing waiting, unless a test says otherwise. */
+async function aFleet(routes: Readonly<Record<string, readonly StubAnswer[]>> = {}): Promise<StubFleet> {
+  fleet = await startRoutedStubFleet({
+    '/api/v1/ship/register': [ok({ crewToken: CREW_TOKEN })],
+    '/api/v1/ship/whoami': [whoami],
+    '/api/v1/ship/report': [ok()],
+    '/api/v1/ship/turn': [ok()],
+    '/api/v1/ship/inbox': [ok({ waiting: 0, forced: 0 })],
+    '/api/v1/ship/pushReceive': [ok({ deliveries: [] })],
+    '/api/v1/ship/handed': [ok({ state: 'handed' })],
+    '/api/v1/ship/ack': [ok()],
+    '/api/v1/ship/handled': [ok()],
+    ...routes,
+  });
+  return fleet;
+}
+
+const callsTo = (stub: StubFleet, call: string) => stub.calls.filter(({ path }) => path === `/api/v1/ship/${call}`);
+
+const crewLine = (stub: StubFleet, squadron?: string) => `/aeolus-fleet:crew ${stub.url} ${SHIP_ID} ${SECRET}${squadron === undefined ? '' : ` ${squadron}`} --wake-by trierarch`;
+
+const identityFile = async () => (await run('aeolus-identity.sh', { args: ['path'] })).stdout.trim();
+const identity = async () => readFileSync(await identityFile(), 'utf8');
+const hasIdentity = async () => existsSync(await identityFile());
+
+/** The folder crews a ship already, as the trierarch's crew line of before left it. */
+async function crewedBefore(stub: StubFleet, shipId: string = SHIP_ID): Promise<void> {
+  expect((await run('aeolus-identity.sh', { args: ['write', '--wake-by', 'trierarch', stub.url, shipId, 'scout'], stdin: 'aeolus_ct_v1_of_the_crew_before' })).status).toBe(0);
+}
+
+/** Every file under a folder, with what it holds. */
+const filesUnder = (root: string): { name: string; text: string }[] =>
+  readdirSync(root, { recursive: true })
+    .map((name) => join(root, String(name)))
+    .filter((name) => statSync(name).isFile())
+    .map((name) => ({ name, text: readFileSync(name, 'utf8') }));
+
+describe('the crew line of a trierarch, taken by the UserPromptSubmit hook of a cloud session', () => {
+  it('registers the ship once from the crew line, with location CLOUD and harness claude-code', async () => {
+    const stub = await aFleet();
+
+    expect((await aPrompt(`${crewLine(stub)}\n\nReview PR 12`)).status).toBe(0);
+
+    expect(callsTo(stub, 'register').map(({ body }): unknown => JSON.parse(body))).toEqual([{ shipId: SHIP_ID, secret: SECRET, location: { kind: 'CLOUD' }, harness: 'claude-code' }]);
+  });
+
+  it("keeps the crew token in the folder's identity with wakeBy=trierarch and no socket", async () => {
+    const stub = await aFleet();
+
+    await aPrompt(`${crewLine(stub)}\n\nReview PR 12`);
+
+    const kept = await identity();
+    expect(kept).toContain(`fleetUrl=${stub.url}\nshipId=${SHIP_ID}\nshipName=scout\ncrewToken=${CREW_TOKEN}\n`);
+    expect(kept).toContain('wakeBy=trierarch\n');
+    expect(kept).not.toContain('socket=');
+    expect(kept).not.toContain('squadron=');
+  });
+
+  it('keeps the squadron a crew line names', async () => {
+    const stub = await aFleet();
+
+    await aPrompt(crewLine(stub, 'team-one'));
+
+    expect(await identity()).toContain('squadron=team-one\n');
+  });
+
+  it('leaves the first prompt to run: tells the session which ship it crews, not to register again, to receive nothing and to start no watcher', async () => {
+    const stub = await aFleet();
+
+    const context = contextOf(await aPrompt(`${crewLine(stub)}\n\nReview PR 12`));
+
+    expect(context).toContain(`aeolus: the plugin registered this session from the crew line: this folder crews the Aeolus ship scout (${SHIP_ID}) in the fleet at ${stub.url}. Do not register again.`);
+    expect(context).toContain('Receive and ack nothing');
+    expect(context).toContain('start no watcher');
+    expect(context).toContain('do what the text after the crew line asks');
+    expect(callsTo(stub, 'pushReceive')).toEqual([]);
+  });
+
+  it('marks the turn the crew line starts busy', async () => {
+    const stub = await aFleet();
+
+    await aPrompt(crewLine(stub));
+
+    expect((await run('aeolus-identity.sh', { args: ['turn'] })).stdout).toMatch(/^busy /);
+  });
+
+  it('says the lease is pushed, so the session receives nothing itself', async () => {
+    const stub = await aFleet();
+
+    await aPrompt(crewLine(stub));
+
+    expect((await run('aeolus-identity.sh', { args: ['show'] })).stdout).toContain('wakes: the trierarch\ndelivery: pushed\n');
+  });
+
+  it('keeps the secret out of every file and log line the plugin writes, of what it prints and of every command line', async () => {
+    const stub = await aFleet();
+    const recording = recordingPath(mkdtempSync(join(folder, 'recording-')));
+
+    const { stdout, stderr } = await aPrompt(`${crewLine(stub)}\n\nReview PR 12`, recordingEnvironment(recording));
+
+    expect(callsTo(stub, 'register')).toHaveLength(1);
+    expect(stdout + stderr).not.toContain(SECRET);
+    expect(recording.commandLines()).toContain('curl ');
+    expect(recording.commandLines()).not.toContain(SECRET);
+    const written = [...filesUnder(data), ...filesUnder(home)];
+    expect(written.map(({ name }) => name)).toContain(join(data, 'logs', 'aeolus.log'));
+    expect(written.filter(({ text }) => text.includes(SECRET))).toEqual([]);
+  });
+
+  it('logs that the ship was registered from the crew line', async () => {
+    const stub = await aFleet();
+
+    await aPrompt(crewLine(stub));
+
+    expect(readFileSync(join(data, 'logs', 'aeolus.log'), 'utf8')).toContain('"action":"crew","outcome":"registered from the crew line"');
+  });
+
+  it('does not take the crew line outside a cloud session', async () => {
+    const stub = await aFleet();
+
+    expect(await aPrompt(crewLine(stub), { CLAUDE_CODE_REMOTE: '' })).toMatchObject({ status: 0, stdout: '' });
+
+    expect(stub.calls).toEqual([]);
+    expect(await hasIdentity()).toBe(false);
+  });
+
+  it("does not take a crew line without --wake-by trierarch: a person's crew line stays the command's", async () => {
+    const stub = await aFleet();
+
+    await aPrompt(`/aeolus-fleet:crew ${stub.url} ${SHIP_ID} ${SECRET}`);
+
+    expect(stub.calls).toEqual([]);
+  });
+
+  it('does not take a crew line that is not the first line of the prompt', async () => {
+    const stub = await aFleet();
+
+    await aPrompt(`Look at this:\n${crewLine(stub)}`);
+
+    expect(stub.calls).toEqual([]);
+  });
+
+  it('does not take the crew line in a folder whose lease still holds', async () => {
+    const stub = await aFleet();
+    await crewedBefore(stub, OTHER_SHIP_ID);
+
+    expect(contextOf(await aPrompt(crewLine(stub)))).toBe('');
+
+    expect(callsTo(stub, 'register')).toEqual([]);
+    expect(await identity()).toContain(`shipId=${OTHER_SHIP_ID}\n`);
+  });
+
+  it('does not take the crew line while the fleet does not say whether the lease holds', async () => {
+    const stub = await aFleet({ '/api/v1/ship/whoami': [{ status: 500, body: {} }] });
+    await crewedBefore(stub);
+
+    await aPrompt(crewLine(stub));
+
+    expect(callsTo(stub, 'register')).toEqual([]);
+    expect(await identity()).toContain('crewToken=aeolus_ct_v1_of_the_crew_before\n');
+  });
+
+  it('takes the crew line again once the lease ended: the crew was lost and the same session registers again', async () => {
+    const stub = await aFleet({ '/api/v1/ship/whoami': [leaseEnded, whoami] });
+    await crewedBefore(stub);
+
+    expect(contextOf(await aPrompt(crewLine(stub)))).toContain('the plugin registered this session from the crew line');
+
+    expect(callsTo(stub, 'register')).toHaveLength(1);
+    expect(await identity()).toContain(`crewToken=${CREW_TOKEN}\n`);
+    expect(await identity()).toContain('wakeBy=trierarch\n');
+  });
+
+  it('says nothing and crews nothing when the fleet refuses the secret, so the crew command says why', async () => {
+    const stub = await aFleet({ '/api/v1/ship/register': [{ status: 409, body: { code: 'CONFLICT', message: 'The ship is crewed' } }] });
+
+    expect(await aPrompt(crewLine(stub))).toMatchObject({ status: 0, stdout: '' });
+
+    expect(await hasIdentity()).toBe(false);
+  });
+});
+
+describe('the crew command, where no hook took the crew line of a trierarch: aeolus-fleet.sh register --wake-by trierarch', () => {
+  const register = (stub: StubFleet, args: string[] = []) => run('aeolus-fleet.sh', { args: ['register', '--wake-by', 'trierarch', stub.url, SHIP_ID, SECRET, 'CLOUD', ...args] });
+
+  it('registers the ship and keeps wakeBy=trierarch and the squadron in the identity', async () => {
+    const stub = await aFleet();
+
+    expect(await register(stub, ['team-one'])).toMatchObject({ status: 0, stdout: `aeolus: this folder now crews scout (${SHIP_ID})\n` });
+
+    expect(await identity()).toMatch(/squadron=team-one\n[\s\S]*wakeBy=trierarch\n/);
+  });
+
+  it('goes on without registering again when the hook registered that ship already', async () => {
+    const stub = await aFleet();
+    await aPrompt(crewLine(stub));
+
+    expect(await register(stub)).toMatchObject({ status: 0, stdout: `aeolus: this folder already crews scout (${SHIP_ID}): go on, there is nothing to register\n` });
+
+    expect(callsTo(stub, 'register')).toHaveLength(1);
+  });
+
+  it('refuses in a folder whose lease on another ship still holds', async () => {
+    const stub = await aFleet();
+    await crewedBefore(stub, OTHER_SHIP_ID);
+
+    expect((await register(stub)).status).toBe(4);
+    expect(callsTo(stub, 'register')).toEqual([]);
+  });
+
+  it('registers again once the lease of the folder ended', async () => {
+    const stub = await aFleet({ '/api/v1/ship/whoami': [leaseEnded, whoami] });
+    await crewedBefore(stub);
+
+    expect((await register(stub)).status).toBe(0);
+    expect(await identity()).toContain(`crewToken=${CREW_TOKEN}\n`);
+  });
+
+  it('refuses to be woken by anything but the trierarch', async () => {
+    const stub = await aFleet();
+
+    expect((await run('aeolus-fleet.sh', { args: ['register', '--wake-by', 'cron', stub.url, SHIP_ID, SECRET, 'CLOUD'] })).status).toBe(2);
+    expect(stub.calls).toEqual([]);
+  });
+});
+
+describe('no watcher in a cloud session a trierarch crews', () => {
+  it('refuses to start one, tells a fresh context to start none, and lets the turn end without one', async () => {
+    const stub = await aFleet();
+    await aPrompt(crewLine(stub));
+
+    const guard = await aHook('aeolus-watch-guard.sh', {
+      payload: { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: '"/plugin/scripts/aeolus-wait.sh"', run_in_background: true } },
+    });
+    expect(guard.stdout).toContain('aeolus: the trierarch wakes scout; start no watcher and do nothing else');
+    const fresh = await aHook('aeolus-session-start.sh', { payload: { hook_event_name: 'SessionStart', source: 'compact' } });
+    expect(fresh.stdout).toContain('start no watcher');
+    expect(fresh.stdout).toContain('Receive and ack nothing');
+    expect(fresh.stdout).not.toContain('aeolus-wait.sh');
+    expect(await aHook('aeolus-stop.sh', { payload: { hook_event_name: 'Stop', stop_hook_active: false } })).toMatchObject({ status: 0, stdout: '' });
+  });
+});

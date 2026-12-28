@@ -25,8 +25,15 @@ describe('/aeolus-fleet:crew', () => {
     expect(command('crew')).not.toContain('aeolus-identity.sh" write');
   });
 
+  it("passes a trierarch's --wake-by trierarch on, and goes on where the plugin's hook registered already", () => {
+    expect(command('crew')).toContain('argument-hint: <fleetUrl> <shipId> <secret> [<squadronId>] [--wake-by trierarch]');
+    expect(command('crew')).toContain("register --wake-by trierarch '<fleet URL>' '<ship id>' '<secret>' 'CLOUD'");
+    expect(command('crew')).toContain('the plugin registered this session from the crew line');
+    expect(command('crew')).toContain('start no watcher');
+  });
+
   it('takes the squadron id of a member ship as an optional fourth argument, keeps it, and checks in', () => {
-    expect(command('crew')).toContain('argument-hint: <fleetUrl> <shipId> <secret> [<squadronId>]');
+    expect(command('crew')).toContain('argument-hint: <fleetUrl> <shipId> <secret> [<squadronId>] ');
     expect(command('crew')).toContain("register '<fleet URL>' '<ship id>' '<secret>' '<location>' '<squadron id>'");
     expect(command('crew')).toContain('check in at its flagship as the crew-a-ship skill says for a squadron member');
   });
