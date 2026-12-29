@@ -265,7 +265,7 @@ case "$1" in
     if [ "$2" = list ]; then echo '[{"id":"aeolus-fleet@aeolus-fleet"}]'; fi
     exit 0 ;;
 esac
-if [ "$1" = --cloud ] || { [ "$1" = --settings ] && [ "$3" = --cloud ]; } || { [ "$1" = -p ] && [ "$2" = --cloud ]; }; then
+if [ "$1" = --cloud ] || { [ "$1" = --settings ] && { [ "$3" = --cloud ] || { [ "$3" = --model ] && [ "$5" = --cloud ]; }; }; } || { [ "$1" = --model ] && [ "$3" = --cloud ]; } || { [ "$1" = -p ] && [ "$2" = --cloud ]; }; then
   echo "$*" >> "$machine/claude-calls.txt"
   exec '${process.execPath}' '${join(CONTRACT_SUPPORT, 'fake-claude-code-cloud.ts')}' "$machine/${CLAUDE_CLOUD_FOLDER}" "$machine" '${PLUGIN_ROOT}' "$@"
 fi

@@ -2,11 +2,12 @@
  * A stand-in for Claude Code cloud as the claude program reaches it, run by
  * Node as a program:
  *
- *   claude [--settings <json>] --cloud <first message>
+ *   claude [--settings <json>] [--model <model>] --cloud <first message>
  *     starts a session on the repository and branch of the folder it runs in.
  *     As the claude program does, it starts one only from a terminal and in a
  *     folder its `.claude.json` trusts, and takes the cloud environment from
- *     `remote.defaultEnvironmentId` of the settings
+ *     `remote.defaultEnvironmentId` of the settings. The session runs on the
+ *     model named, on its own default without one
  *   claude -p --cloud <session id> --output-format json
  *     puts one message from standard input into the session
  *
@@ -18,7 +19,7 @@
  * Its first three arguments are the cloud's folder, the machine's folder and
  * the aeolus-fleet plugin's root. The cloud is apart from the computer that
  * runs the trierarch: `sessions.jsonl` holds each start (the session's id, the
- * repository and branch it started on, the environment named), and each
+ * repository and branch it started on, the environment and the model named), and each
  * session's folder holds its VM (`vm/`, with a home of its own) and the
  * messages that entered it (`turns.jsonl`: the message, what the plugin's
  * hooks added to its turn, and each message a hook kept the turn open with).
@@ -157,7 +158,8 @@ function refuseStart(reason: string): never {
   process.exit(1);
 }
 
-function start(message: string, settings: string | undefined): void {
+function start(message: string, named: { readonly settings: string | undefined; readonly model: string | undefined }): void {
+  const { settings, model } = named;
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     refuseStart('Error: a cloud session is started from a terminal.');
   }
@@ -178,6 +180,7 @@ function start(message: string, settings: string | undefined): void {
       repository: git(['remote', 'get-url', 'origin']),
       branch: git(['rev-parse', '--abbrev-ref', 'HEAD']),
       ...(environment !== undefined && { environment }),
+      ...(model !== undefined && { model }),
     })}\n`,
   );
   turn(sessionId, message);
@@ -198,8 +201,11 @@ const cloudAt = words.indexOf('--cloud');
 if (words[0] === '-p' && words[1] === '--cloud') {
   send(words[2] ?? '', readFileSync(0, 'utf8'));
 } else if (cloudAt !== -1 && cloudAt === words.length - 2) {
-  const settingsAt = words.indexOf('--settings');
-  start(words[cloudAt + 1] ?? '', settingsAt !== -1 && settingsAt < cloudAt ? words[settingsAt + 1] : undefined);
+  const named = (flag: string): string | undefined => {
+    const at = words.indexOf(flag);
+    return at !== -1 && at < cloudAt ? words[at + 1] : undefined;
+  };
+  start(words[cloudAt + 1] ?? '', { settings: named('--settings'), model: named('--model') });
 } else {
   process.stderr.write(`claude cloud stand-in: no ${words.join(' ')}\n`);
   process.exit(2);

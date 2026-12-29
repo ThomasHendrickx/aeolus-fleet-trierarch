@@ -92,6 +92,7 @@ export interface CloudCrew {
   readonly subRepositories?: readonly string[];
   readonly mcpServers?: readonly string[];
   readonly ruleSet?: string;
+  readonly model?: string;
   /** The cloud trierarch the request is assigned to; the fleet's trierarch ship without. */
   readonly trierarchShipId?: ShipId;
 }
@@ -105,7 +106,7 @@ function settingsOf(crew: CloudCrew) {
       main: { repository: WEBSITE, ...(crew.ref !== undefined && { ref: crew.ref }) },
       subRepositories: (crew.subRepositories ?? []).map((repository) => ({ repository })),
     },
-    options: {},
+    options: { ...(crew.model !== undefined && { model: crew.model }) },
     ...(crew.firstPrompt !== undefined && { firstPrompt: crew.firstPrompt }),
     ...(crew.mcpServers !== undefined && { mcpServers: [...crew.mcpServers] }),
     ...(crew.ruleSet !== undefined && { ruleSet: crew.ruleSet }),
@@ -128,10 +129,10 @@ export async function writeTheCloudRequestAgain(fleet: Fleet, crew: CloudCrew): 
   await requestCrewInTheCloud(fleet, crew);
 }
 
-const sessionSchema = z.object({ id: z.string(), repository: z.string(), branch: z.string(), environment: z.string().optional() });
+const sessionSchema = z.object({ id: z.string(), repository: z.string(), branch: z.string(), environment: z.string().optional(), model: z.string().optional() });
 const turnSchema = z.object({ message: z.string(), context: z.string(), keptOpenWith: z.array(z.string()) });
 
-/** A session Claude Code cloud started: its id, and the repository and branch it started on. */
+/** A session Claude Code cloud started: its id, the repository and branch it started on, and the environment and model its start named. */
 export type CloudSession = z.infer<typeof sessionSchema>;
 /** A message that entered a cloud session: what the plugin's hooks added to its turn, and each message a hook kept the turn open with. */
 export type CloudTurn = z.infer<typeof turnSchema>;
