@@ -74,7 +74,7 @@ func objectIn(value map[string]any, key string) map[string]any {
 	return map[string]any{}
 }
 
-// Trust accepts the trust question for the folder, and so for every folder under it.
+// Trust accepts the trust question for the folder, and so for every plain folder under it: a git repository under it has its own.
 func (s Setup) Trust(folder string) error {
 	claude, err := readObject(s.ClaudeJSON)
 	if err != nil {

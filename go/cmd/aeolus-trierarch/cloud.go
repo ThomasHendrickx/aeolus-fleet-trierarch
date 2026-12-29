@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/claudecode"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/cli"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/cloud"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/cloudsession"
@@ -93,14 +94,25 @@ var (
 	holdCloudTrustedOnce sync.Once
 )
 
-// cloudTrustedRepositories is the cloud trierarch's own list of trusted repositories and where it clones them: no harness on
-// the computer runs in those clones, so none has to trust them.
+// cloudTrustedRepositories is the cloud trierarch's own list of trusted repositories and where it clones them: each clone is
+// trusted when it is checked out for a start, not as the list arrives.
 func cloudTrustedRepositories(at paths.Paths) *trusted.File {
 	holdCloudTrustedOnce.Do(func() {
 		heldCloudTrusted = &trusted.File{Path: at.Cloud.TrustedRepositories, ClonesRoot: at.Cloud.Repositories, TrustClones: func([]string) error { return nil }}
 		heldCloudTrusted.Load()
 	})
 	return heldCloudTrusted
+}
+
+// trustedClone accepts the claude program's trust question for a clone, once: its file is written only when it does not hold it yet.
+func trustedClone(home string) func(folder string) error {
+	setup := claudecode.Of(home, environment()["CLAUDE_CONFIG_DIR"])
+	return func(folder string) error {
+		if setup.TrustedFolders()[folder] {
+			return nil
+		}
+		return setup.Trust(folder)
+	}
 }
 
 // newCloudPass is the cloud trierarch's pass on this computer: the fleet with its own crew token, Claude Code cloud through the
@@ -123,7 +135,7 @@ func newCloudPass(at paths.Paths, kept crew.File, configuration cloud.Configurat
 	pass := &cloud.Pass{
 		Fleet:             client,
 		Sessions:          claude,
-		Repositories:      cloud.Clones{File: cloudTrustedRepositories(at), Environ: environ},
+		Repositories:      cloud.Clones{File: cloudTrustedRepositories(at), Trust: trustedClone(at.Home), Environ: environ},
 		Store:             cloud.StateFile{Path: at.Cloud.State},
 		Self:              cloud.Self{ShipID: kept.ShipID, Name: name, FleetURL: kept.FleetURL},
 		Configuration:     configuration,
