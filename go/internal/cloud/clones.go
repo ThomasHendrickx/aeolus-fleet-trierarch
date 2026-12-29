@@ -38,6 +38,9 @@ func isOnGitHub(remote string) bool {
 type Clones struct {
 	// File is the trusted repositories as the trierarch plugin sent them last, and where their clones are.
 	File *trusted.File
+	// Trust accepts the claude program's trust question for a clone. The program takes the trust of a folder above for a plain
+	// folder, not for a git repository, so each clone has its own.
+	Trust func(folder string) error
 	// Environ is the environment git runs in; the process's when nil.
 	Environ []string
 	// Timeout is how long one git command may take; ten minutes when zero.
@@ -56,7 +59,8 @@ func (c Clones) Trusted() []string {
 }
 
 // Checkout clones the repository when the computer does not have it yet, fetches origin, and puts the clone on the ref as origin
-// has it now: a branch of origin, its default branch for none. It answers the clone's folder.
+// has it now: a branch of origin, its default branch for none. The claude program trusts the clone then, as a start in a folder it
+// does not trust stops to ask. It answers the clone's folder.
 func (c Clones) Checkout(ctx context.Context, repository string, ref string) (string, error) {
 	remote := ""
 	for _, each := range c.File.Current() {
@@ -92,6 +96,9 @@ func (c Clones) Checkout(ctx context.Context, repository string, ref string) (st
 	}
 	if _, err := c.git(ctx, folder, "checkout", "--quiet", "--force", "-B", branch, "refs/remotes/origin/"+branch); err != nil {
 		return "", fmt.Errorf("git checkout of %s at %s failed: %w", repository, branch, err)
+	}
+	if err := c.Trust(folder); err != nil {
+		return "", fmt.Errorf("trust the clone of %s for the claude program: %w", repository, err)
 	}
 	return folder, nil
 }

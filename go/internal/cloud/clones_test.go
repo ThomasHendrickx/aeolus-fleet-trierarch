@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -62,7 +63,7 @@ func clonesOf(t *testing.T, origin string) Clones {
 	if err := file.Accept(list); err != nil {
 		t.Fatal(err)
 	}
-	return Clones{File: file, Environ: append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))}
+	return Clones{File: file, Trust: func(string) error { return nil }, Environ: append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))}
 }
 
 func TestTheRepositoriesOfferedAreTheTrustedOnesOnGitHub(t *testing.T) {
@@ -134,5 +135,32 @@ func TestACheckoutRefusesARefThatReadsAsAFlagAndARepositoryThatIsNotTrustedOnGit
 		if err == nil || err.Error() != each.want {
 			t.Errorf("Checkout(%s, %s) = %v, want %s", each.repository, each.ref, err, each.want)
 		}
+	}
+}
+
+func TestACheckoutTrustsTheCloneItselfForTheClaudeProgram(t *testing.T) {
+	clones := clonesOf(t, anOrigin(t))
+	var asked []string
+	clones.Trust = func(folder string) error {
+		asked = append(asked, folder)
+		return nil
+	}
+
+	folder, err := clones.Checkout(t.Context(), "website", "")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, "the folders trusted", asked, []string{folder})
+}
+
+func TestACheckoutOfACloneThatCannotBeTrustedFailsWithWhy(t *testing.T) {
+	clones := clonesOf(t, anOrigin(t))
+	clones.Trust = func(string) error { return os.ErrPermission }
+
+	_, err := clones.Checkout(t.Context(), "website", "")
+
+	if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "website") {
+		t.Errorf("Checkout() = %v, want why the clone of website is not trusted: a start there would stop to ask", err)
 	}
 }

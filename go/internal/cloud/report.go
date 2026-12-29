@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/config"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/failedstarts"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/reconciler"
 )
@@ -65,13 +66,21 @@ func (p *Pass) reportOf(state State, isSignedIn bool) ownReport {
 	harnesses, repositories := []map[string]any{}, []string{}
 	notOffered := p.whyNotOffered(state, isSignedIn, now)
 	if notOffered == "" {
+		// The models have no default, as a machine reports Claude Code's: without one named, the session runs on the login's own.
+		models, properties := p.Models(), map[string]any{}
+		if len(models.Names) > 0 {
+			properties[config.ModelOption] = map[string]any{"enum": models.Names}
+		}
 		harness := map[string]any{
 			"harness": Harness,
-			"options": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
+			"options": map[string]any{"type": "object", "properties": properties, "additionalProperties": false},
 			"flags":   []string{},
 		}
 		if p.ClaudeVersion != "" {
 			harness["version"] = p.ClaudeVersion
+			if models.ConfirmedAt != nil {
+				harness["modelsConfirmedAt"] = models.ConfirmedAt
+			}
 		}
 		harnesses = append(harnesses, harness)
 		repositories = p.Repositories.Trusted()

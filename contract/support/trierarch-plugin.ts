@@ -37,6 +37,8 @@ export interface TrierarchPlugin {
   addMcpServer(name: string): Promise<void>;
   /** Puts a rule set of the name in the fleet's catalogue, not in its floor: it applies only to a request that names it. */
   addRuleSet(name: string): Promise<void>;
+  /** Enables the model for the fleet, as a manager does in the console: from the first one on, only enabled models are placed. */
+  enableModel(model: string): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -116,6 +118,7 @@ export async function aTrierarchPlugin(at: { fleet: Fleet; trustedRepositories: 
       ruleSet = name;
       await change('guard.replace', { expectedVersion: 0, repositories: [{ repository: RULES_REPOSITORY, folder: RULES_FOLDER, access: 'public' }], floor: [], oversightGraceSeconds: 300, secrets: [], secretValues: {} });
     },
+    enableModel: (model) => change('models.enable', { model }),
     close: () => app.close(),
   };
 }

@@ -532,7 +532,7 @@ A cloud session is not a session the trierarch runs. The cloud trierarch starts 
 
 ### The cloud trierarch's process
 
-- `aeolus-trierarch init --cloud`, with the flags of the setup line, registers the cloud trierarch's ship and writes `~/.aeolus/trierarch/cloud/`: its crew token, its configuration, its state, its trusted repositories and its clones. `--max-ships` sets `caps.ships`. It trusts the folder of its clones for the `claude` program, which stops to ask in a folder it does not trust. It names the flags of the setup line it does not use, and changes nothing of the computer's own trierarch.
+- `aeolus-trierarch init --cloud`, with the flags of the setup line, registers the cloud trierarch's ship and writes `~/.aeolus/trierarch/cloud/`: its crew token, its configuration, its state, its trusted repositories and its clones. `--max-ships` sets `caps.ships`. It trusts the folder of its clones for the `claude` program, which stops to ask in a folder it does not trust; a git repository in a trusted folder is not trusted with it, so each clone is trusted when it is checked out for a start. It names the flags of the setup line it does not use, and changes nothing of the computer's own trierarch.
 - `aeolus-trierarch run`, which the service runs, starts `aeolus-trierarch cloud` once that folder holds a crew token, and starts it again when it ended. On a computer without a trierarch of its own, `init --cloud` installs the service, which then keeps the cloud process alone. One cloud process runs on a folder: a second `aeolus-trierarch cloud` beside it ends at once with `the cloud trierarch runs already, as pid <n>: one process crews its ships`, so no request gets two sessions.
 - The two trierarchs share the binary, the service and the `claude` program, and nothing else: not a crew token, a state, a cap or a report. A fault in one does not stop the other. The cloud process ends when `run` stops it or is gone.
 - Its kill switch is its ship. Released, it crews and wakes nothing more, and the cloud ships it crewed keep their leases until they are released.
@@ -554,7 +554,7 @@ A cloud session is not a session the trierarch runs. The cloud trierarch starts 
 
 Only what it knows, in the fields every trierarch's report has:
 
-- `harnesses`: `claude-code-cloud` alone, with no options and no flags, and the `claude` program's version.
+- `harnesses`: `claude-code-cloud` alone, with no flags, the `claude` program's version, and one option, `model`: the models confirmed for that claude.ai login, without a default, and when they were confirmed. They are detected as a machine's Claude Code models are (Detected options), when the cloud process starts for a version of the `claude` program not detected yet and then once a day, only while it is enabled and signed in, and kept in `cloud/detected.json`. No option while none is confirmed.
 - `workspaces.repositories`: each trusted repository on github.com. `workspaces.folders` is empty.
 - `caps.ships` from its configuration, and `caps.running` equal to it.
 - `kept` and `orphans` empty, and its own version.
@@ -562,7 +562,7 @@ Only what it knows, in the fields every trierarch's report has:
 
 It states no `machine`, no `runtime`, no load, no usage and no activity: it runs no session on its computer and reads no transcript. Its note counts as any trierarch's: `3 of 10 running`. Whether the `claude` program is signed in is read at most once a minute.
 
-Placement is unchanged. A request that names `claude-code-cloud` and a trusted repository fits the cloud trierarch while it has room of its own. A request that names another harness, MCP servers, a rule set or a folder never fits it. A request that names no harness and no machine label can land on it, as its one harness counts as its default: it gives that request back.
+Placement is unchanged. A request that names `claude-code-cloud` and a trusted repository fits the cloud trierarch while it has room of its own. A request that names another harness, MCP servers, a rule set or a folder never fits it. A request that names no harness and no machine label can land on it, as its one harness counts as its default: it gives that request back. In a fleet with enabled models a request names its model, as one for Claude Code on a computer does: the models have no default.
 
 ### Crewing a cloud ship
 
@@ -574,6 +574,8 @@ Before it crews, the cloud trierarch checks the request, in this order, and give
 | The workspace is one trusted repository on github.com, without sub-repositories | `a cloud session starts on one GitHub repository of the trusted list, without sub-repositories` |
 | Its configuration has it enabled | `switched off in the configuration of <cloud trierarch>` |
 | The `claude` program is signed in to claude.ai | `not signed in to claude.ai on <cloud trierarch>` |
+| The model it names, when it names one, is one of those confirmed | `options.model: model must be one of <the models>` |
+| While none is confirmed, the model it names can be a model id | `options.model: <model> is no model id` |
 
 The checks hold until a session is started: a request whose start the `claude` program refused is checked again before the next start.
 
@@ -581,7 +583,7 @@ Then:
 
 1. It saves the ship as crewing and writes the status `crewing`.
 2. It checks its own clone of the repository out at the request's ref, a branch of origin, or at origin's default branch, since a cloud session starts on the repository and branch of the folder the `claude` program runs in.
-3. It starts the session with `claude --cloud "<first message>"`, in a terminal of its own, as the program starts none without one. The first message is a word of the command line, so it holds no secret. It names the ship, which is how the session is listed on claude.ai:
+3. It starts the session with `claude --cloud "<first message>"`, in a terminal of its own, as the program starts none without one, with `--model` when the request names a model; without one the session runs on the login's default. The first message is a word of the command line, so it holds no secret. It names the ship, which is how the session is listed on claude.ai:
 
    ```text
    aeolus: this session is started to crew <ship name>. Its crew line comes in the next message. End your turn and wait for it.

@@ -286,6 +286,9 @@ func (r *fakeRepositories) Checkout(_ context.Context, repository string, ref st
 
 // world is a cloud trierarch with the fleet, Claude Code cloud and its clones in memory, at a clock the test moves.
 type world struct {
+	// models are the models detection confirmed, and confirms how often a pass asked to confirm them.
+	models       Models
+	confirms     int
 	t            *testing.T
 	fleet        *fakeFleet
 	sessions     *fakeSessions
@@ -329,6 +332,8 @@ func (w *world) startProcess() {
 		ConfigurationFile: fmt.Sprintf("%+v", w.configuration),
 		Version:           "0.52.0",
 		ClaudeVersion:     "2.1.358",
+		Models:            func() Models { return w.models },
+		ConfirmModels:     func() { w.confirms++ },
 		Now:               func() time.Time { return w.now },
 		Log:               func(line string) { w.logged = append(w.logged, line) },
 	}
