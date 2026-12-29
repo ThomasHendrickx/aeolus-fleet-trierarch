@@ -221,6 +221,22 @@ func TestStartNamesTheModelBesideTheCloudEnvironment(t *testing.T) {
 	}
 }
 
+func TestStartPassesTheConfiguredPermissionMode(t *testing.T) {
+	for _, mode := range []string{"auto", "acceptEdits"} {
+		t.Run(mode, func(t *testing.T) {
+			program, record := terminalStandIn(t, `echo started`)
+			start := Start{Folder: t.TempDir(), PermissionMode: mode, Message: startMessage}
+			if _, err := (Program{Name: program}).Start(context.Background(), start); err != nil {
+				t.Fatalf("Start() failed: %v", err)
+			}
+			want := []string{"--permission-mode", mode, "--cloud", startMessage}
+			if words := wordsOf(t, record); strings.Join(words, "\n") != strings.Join(want, "\n") {
+				t.Errorf("Start() ran claude %q, want %q", words, want)
+			}
+		})
+	}
+}
+
 func TestStartAnswersNoSessionIDWhenTheProgramSaysNone(t *testing.T) {
 	program, _ := terminalStandIn(t, `echo 'The task runs in the cloud.'`)
 	session, err := Program{Name: program}.Start(context.Background(), Start{Folder: t.TempDir(), Message: startMessage})

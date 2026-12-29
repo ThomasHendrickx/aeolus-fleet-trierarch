@@ -519,6 +519,21 @@ func TestConfigCheckChecksTheCloudConfigurationToo(t *testing.T) {
 	}
 }
 
+func TestConfigCheckRefusesBypassPermissionsForClaudeCodeCloud(t *testing.T) {
+	machine, at := aCheckedMachine(t)
+	machine.CloudSignedIn = func() (bool, error) { return true, nil }
+	Main(cloudSetupWords(), machine)
+	if err := os.WriteFile(at.Cloud.Config, []byte(`{"enabled":true,"caps":{"ships":2},"permissionMode":"bypassPermissions"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	output, code := Main([]string{"config", "check"}, machine)
+
+	if want := "permissionMode must be auto or acceptEdits"; code != 1 || !strings.Contains(output, want) {
+		t.Errorf("config check answered %q, %d, want it to refuse with %q", output, code, want)
+	}
+}
+
 func TestConfigCheckOnAComputerWithoutATrierarchChecksTheCloudConfigurationAlone(t *testing.T) {
 	machine, _, _, _ := aCloudMain(t)
 	at := paths.Of(machine.HomeDirectory, "")

@@ -92,6 +92,28 @@ func TestTheSessionStartsInTheCloudEnvironmentTheConfigurationNames(t *testing.T
 	equal(t, "the cloud environment of the start", w.sessions.starts[0].Environment, "fleet ships")
 }
 
+func TestTheSessionStartsInTheConfiguredPermissionMode(t *testing.T) {
+	w := aWorld(t)
+	w.configuration.PermissionMode = "auto"
+	w.startProcess()
+	w.assign(aRequest("shp_1"))
+
+	w.run()
+
+	equal(t, "the permission mode of the start", w.sessions.starts[0].PermissionMode, "auto")
+}
+
+func TestTheReportShowsTheConfiguredPermissionMode(t *testing.T) {
+	w := aWorld(t)
+	w.configuration.PermissionMode = "acceptEdits"
+	w.startProcess()
+
+	w.run()
+
+	harnesses := w.lastReport().Details.(map[string]any)["harnesses"].([]map[string]any)
+	equal(t, "the reported harness flags", harnesses[0]["flags"], []string{"--permission-mode", "acceptEdits"})
+}
+
 func TestTheSecretIsInNoLogLineAndNotInTheState(t *testing.T) {
 	w := aWorld(t)
 	w.assign(aRequest("shp_1"))
