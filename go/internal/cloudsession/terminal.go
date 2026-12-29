@@ -77,13 +77,15 @@ func openTerminal() (controller *os.File, terminal *os.File, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	size := &unix.Winsize{Row: terminalRows, Col: terminalColumns}
-	if err := withDescriptor(controller, func(descriptor int) error { return unix.IoctlSetWinsize(descriptor, unix.TIOCSWINSZ, size) }); err != nil {
+	terminal, err = os.OpenFile(name, os.O_RDWR|unix.O_NOCTTY, 0)
+	if err != nil {
 		controller.Close()
 		return nil, nil, err
 	}
-	terminal, err = os.OpenFile(name, os.O_RDWR|unix.O_NOCTTY, 0)
-	if err != nil {
+	// Set once the terminal is open: macOS refuses a size before.
+	size := &unix.Winsize{Row: terminalRows, Col: terminalColumns}
+	if err := withDescriptor(controller, func(descriptor int) error { return unix.IoctlSetWinsize(descriptor, unix.TIOCSWINSZ, size) }); err != nil {
+		terminal.Close()
 		controller.Close()
 		return nil, nil, err
 	}
