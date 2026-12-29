@@ -128,7 +128,7 @@ function membersOf(value: unknown): [string, unknown][] {
   return typeof value === 'object' && value !== null ? Object.entries(value) : [];
 }
 
-/** Whether the claude program's `.claude.json` trusts the folder: it, or a folder above it, has its trust question accepted. */
+/** Whether the claude program's `.claude.json` trusts the folder: it has its trust question accepted, or a folder above it has and none between them, itself included, is a git repository, as Claude Code 2.1.358 reads it. */
 function isTrusted(folder: string): boolean {
   const file = join(process.env.CLAUDE_CONFIG_DIR ?? process.env.HOME ?? '', '.claude.json');
   let claude: unknown;
@@ -145,7 +145,7 @@ function isTrusted(folder: string): boolean {
     if (accepted.includes(at)) {
       return true;
     }
-    if (at === dirname(at)) {
+    if (at === dirname(at) || existsSync(join(at, '.git'))) {
       return false;
     }
   }
