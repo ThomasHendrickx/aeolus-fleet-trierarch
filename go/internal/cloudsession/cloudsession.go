@@ -51,6 +51,8 @@ type Start struct {
 	Folder string
 	// Environment is the id of the cloud environment the session starts in; the login's default one when empty.
 	Environment string
+	// PermissionMode is the configured mode to pass to Claude Code; empty emits no flag.
+	PermissionMode string
 	// Model is the model the session runs on; the login's default one when empty.
 	Model string
 	// Message is the session's first message. It is a word of the command line, so it holds no secret.
@@ -173,6 +175,9 @@ func (p Program) Start(ctx context.Context, start Start) (Session, error) {
 	}
 	if start.Model != "" {
 		words = append(words, "--model", start.Model)
+	}
+	if start.PermissionMode != "" {
+		words = append(words, "--permission-mode", start.PermissionMode)
 	}
 	said, err := p.runInTerminal(ctx, start.Folder, append(words, "--cloud", start.Message)...)
 	session := sessionOf(said.stdout)

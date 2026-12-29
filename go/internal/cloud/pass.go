@@ -368,7 +368,13 @@ func (p *Pass) crew(ctx context.Context, state State, entry Entry, request recon
 	if state, err = p.put(state, entry); err != nil {
 		return state, err
 	}
-	session, err := p.Sessions.Start(ctx, cloudsession.Start{Folder: folder, Environment: p.Configuration.Environment, Model: request.Settings.Options[config.ModelOption], Message: startMessage(nameOf(entry))})
+	session, err := p.Sessions.Start(ctx, cloudsession.Start{
+		Folder:         folder,
+		Environment:    p.Configuration.Environment,
+		PermissionMode: p.Configuration.PermissionMode,
+		Model:          request.Settings.Options[config.ModelOption],
+		Message:        startMessage(nameOf(entry)),
+	})
 	var refusal *cloudsession.Refusal
 	if errors.As(err, &refusal) {
 		// A refused start made no session, so the next pass asks again.

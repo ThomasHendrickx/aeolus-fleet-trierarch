@@ -226,6 +226,10 @@ aeolus-trierarch restart
 
 `config check` shows the flags each harness starts with, and names anything the trierarch could not run. A restart ends only the trierarch, never the sessions: the new one takes them over.
 
+### Choosing a permission mode for Claude Code cloud
+
+On a cloud trierarch, add `"permissionMode": "auto"` to `~/.aeolus/trierarch/cloud/config.json` for new cloud sessions. The supported modes are `auto` and `acceptEdits`. Omit the key to keep the usual Claude Code launch behaviour. Run `aeolus-trierarch config check` and then `aeolus-trierarch restart`.
+
 ### Paying with an API key
 
 A session runs on its harness's subscription login, or on an API key. To give a harness a key, typed in rather than written on the command line:
