@@ -210,6 +210,17 @@ func TestStartNamesTheCloudEnvironmentInItsSettings(t *testing.T) {
 	}
 }
 
+func TestStartNamesTheModelBesideTheCloudEnvironment(t *testing.T) {
+	program, record := terminalStandIn(t, `echo started`)
+	if _, err := (Program{Name: program}).Start(context.Background(), Start{Folder: t.TempDir(), Environment: "env_1", Model: "claude-opus-5-6", Message: startMessage}); err != nil {
+		t.Fatalf("Start() failed: %v", err)
+	}
+	want := []string{"--settings", `{"remote":{"defaultEnvironmentId":"env_1"}}`, "--model", "claude-opus-5-6", "--cloud", startMessage}
+	if words := wordsOf(t, record); strings.Join(words, "\n") != strings.Join(want, "\n") {
+		t.Errorf("Start() ran claude %q, want %q", words, want)
+	}
+}
+
 func TestStartAnswersNoSessionIDWhenTheProgramSaysNone(t *testing.T) {
 	program, _ := terminalStandIn(t, `echo 'The task runs in the cloud.'`)
 	session, err := Program{Name: program}.Start(context.Background(), Start{Folder: t.TempDir(), Message: startMessage})

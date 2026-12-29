@@ -80,6 +80,7 @@ func TestTheCloudTrierarchsFilesAreInAFolderOfItsOwn(t *testing.T) {
 		RunningLock:         "/home/me/.aeolus/trierarch/cloud/running.lock",
 		TrustedRepositories: "/home/me/.aeolus/trierarch/cloud/trusted-repositories.json",
 		Repositories:        "/home/me/.aeolus/trierarch/cloud/repositories",
+		Detected:            "/home/me/.aeolus/trierarch/cloud/detected.json",
 	}
 	if at.Cloud != want {
 		t.Errorf("Cloud = %+v, want %+v", at.Cloud, want)

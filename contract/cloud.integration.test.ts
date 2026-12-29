@@ -100,6 +100,12 @@ describe('a cloud trierarch, alone on its computer', () => {
     expect(session.branch).toBe(OTHER_BRANCH);
   });
 
+  it('starts the session on the model the request names', async () => {
+    const session = await aRunningCloudShip({ fleet, machine }, { shipId: scout, model: 'claude-opus-5' });
+
+    expect(session.model).toBe('claude-opus-5');
+  });
+
   it('leaves the starting secret on no command line, in no file and in no log line of its computer', async () => {
     const session = await aRunningCloudShip({ fleet, machine }, { shipId: scout });
     const secret = claudeCloudOf(machine).turnsOf(session.id)[1]?.message.split('\n')[0]?.split(' ')[3] ?? '';
@@ -251,10 +257,22 @@ describe('a cloud trierarch, alone on its computer', () => {
     await aRunningCloudShip({ fleet, machine }, { shipId: scout });
 
     await expect.poll(async () => (await fleet.reportOfTrierarch())?.note, { timeout: CLOUD_WITHIN_MS }).toBe('1 of 10 running');
-    const { version, ...details } = z.looseObject({ version: z.string() }).parse((await fleet.reportOfTrierarch())?.details);
+    // The models are confirmed next to the passes, so the first reports can come before them.
+    await expect.poll(async () => (await fleet.reportOfTrierarch())?.details, { timeout: CLOUD_WITHIN_MS }).toHaveProperty('harnesses.0.modelsConfirmedAt');
+    const { version, harnesses, ...details } = z
+      .looseObject({ version: z.string(), harnesses: z.array(z.looseObject({ modelsConfirmedAt: z.iso.datetime() })) })
+      .parse((await fleet.reportOfTrierarch())?.details);
     expect(version).not.toBe('');
+    expect(harnesses).toEqual([
+      {
+        harness: CLOUD_HARNESS,
+        options: { type: 'object', properties: { model: { enum: ['claude-sonnet-5', 'claude-opus-5'] } }, additionalProperties: false },
+        modelsConfirmedAt: harnesses[0]?.modelsConfirmedAt,
+        flags: [],
+        version: CLAUDE_CODE_VERSION,
+      },
+    ]);
     expect(details).toEqual({
-      harnesses: [{ harness: CLOUD_HARNESS, options: { type: 'object', properties: {}, additionalProperties: false }, flags: [], version: CLAUDE_CODE_VERSION }],
       workspaces: { repositories: [WEBSITE], folders: [] },
       caps: { ships: 10, running: 10 },
       kept: [],

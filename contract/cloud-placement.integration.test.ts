@@ -106,4 +106,25 @@ describe('placement of a crew request for Claude Code cloud', () => {
     // The rule set alone keeps it away: the same request without one is assigned in the same pass.
     expect(await heldRequestOf(fleet, plain)).toEqual({ assignedTo: cloudTrierarch.shipId, reason: null });
   });
+
+  it('assigns one that names an enabled model the cloud trierarch reports, and none that names no model or another', async () => {
+    await aCloudTrierarch({ fleet, machine, as: cloudTrierarch });
+    await expect
+      .poll(async () => (await reportOf(fleet, cloudTrierarch.shipId))?.details, { timeout: CLOUD_WITHIN_MS })
+      .toMatchObject({ harnesses: [{ harness: CLOUD_HARNESS, options: { properties: { model: { enum: ['claude-sonnet-5', 'claude-opus-5'] } } } }] });
+    await plugin.enableModel('claude-opus-5');
+    const named = await fleet.commission('scout-1');
+    const unnamed = await fleet.commission('scout-2');
+    const other = await fleet.commission('scout-3');
+
+    await requestCrewInTheCloud(fleet, { shipId: named, model: 'claude-opus-5' });
+    await requestCrewInTheCloud(fleet, { shipId: unnamed });
+    await requestCrewInTheCloud(fleet, { shipId: other, model: 'claude-haiku-5' });
+    await plugin.place();
+
+    expect(await heldRequestOf(fleet, named)).toEqual({ assignedTo: cloudTrierarch.shipId, reason: null });
+    // As on a computer: Claude Code's models are reported without a default, so with enabled models a request names one.
+    expect(await heldRequestOf(fleet, unnamed)).toEqual({ assignedTo: null, reason: `model not available: no enabled default model for ${CLOUD_HARNESS}` });
+    expect(await heldRequestOf(fleet, other)).toEqual({ assignedTo: null, reason: 'model not available: claude-haiku-5' });
+  });
 });
