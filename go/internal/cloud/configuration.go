@@ -33,6 +33,8 @@ type Configuration struct {
 	Caps    Caps `json:"caps"`
 	// Environment is the cloud environment its sessions start in; the default one of its claude.ai login when empty.
 	Environment string `json:"environment,omitempty"`
+	// PermissionMode is auto or acceptEdits when configured; empty leaves the launch mode to Claude Code.
+	PermissionMode string `json:"permissionMode,omitempty"`
 }
 
 // Caps is how many cloud ships it holds at once.
@@ -74,6 +76,14 @@ func LoadConfiguration(path string) (Configuration, error) {
 	}
 	if _, isNamed := keys["environment"]; isNamed && !environmentPattern.MatchString(configuration.Environment) {
 		return Configuration{}, fmt.Errorf("the configuration at %s does not fit: environment is a name, or left out for the default one", path)
+	}
+	// The JSON decoder matches keys case-insensitively, so validate any decoded mode.
+	if _, isNamed := keys["permissionMode"]; isNamed || configuration.PermissionMode != "" {
+		switch configuration.PermissionMode {
+		case "auto", "acceptEdits":
+		default:
+			return Configuration{}, fmt.Errorf("the configuration at %s does not fit: permissionMode must be auto or acceptEdits, or left out", path)
+		}
 	}
 	return configuration, nil
 }

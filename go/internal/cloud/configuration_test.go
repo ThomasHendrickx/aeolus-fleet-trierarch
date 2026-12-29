@@ -48,6 +48,21 @@ func TestTheConfigurationNamesTheCloudEnvironmentItsSessionsStartIn(t *testing.T
 	}
 }
 
+func TestTheConfigurationLoadsCloudPermissionModes(t *testing.T) {
+	for _, mode := range []string{"auto", "acceptEdits"} {
+		t.Run(mode, func(t *testing.T) {
+			text := `{"enabled":true,"caps":{"ships":2},"permissionMode":"` + mode + `"}`
+			loaded, err := LoadConfiguration(writeConfiguration(t, text))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if loaded.PermissionMode != mode {
+				t.Errorf("LoadConfiguration() permission mode = %q, want %q", loaded.PermissionMode, mode)
+			}
+		})
+	}
+}
+
 func TestAConfigurationThatDoesNotFitIsRefusedWithWhy(t *testing.T) {
 	cases := []struct {
 		name string
@@ -64,6 +79,10 @@ func TestAConfigurationThatDoesNotFitIsRefusedWithWhy(t *testing.T) {
 		{"a key it does not know", `{"enabled": true, "caps": {"ships": 2}, "harnesses": {}}`, `unknown field "harnesses"`},
 		{"an environment that is no name", `{"enabled": true, "caps": {"ships": 2}, "environment": ""}`, "environment is a name, or left out for the default one"},
 		{"an environment that reads as a flag", `{"enabled": true, "caps": {"ships": 2}, "environment": "--model"}`, "environment is a name, or left out for the default one"},
+		{"bypass permissions under a differently cased key", `{"enabled":true,"caps":{"ships":2},"PermissionMode":"bypassPermissions"}`, "permissionMode must be auto or acceptEdits"},
+		{"empty permission mode", `{"enabled":true,"caps":{"ships":2},"permissionMode":""}`, "permissionMode must be auto or acceptEdits"},
+		{"null permission mode", `{"enabled":true,"caps":{"ships":2},"permissionMode":null}`, "permissionMode must be auto or acceptEdits"},
+		{"another Claude Code mode", `{"enabled":true,"caps":{"ships":2},"permissionMode":"default"}`, "permissionMode must be auto or acceptEdits"},
 	}
 	for _, each := range cases {
 		t.Run(each.name, func(t *testing.T) {

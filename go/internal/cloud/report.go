@@ -71,10 +71,14 @@ func (p *Pass) reportOf(state State, isSignedIn bool) ownReport {
 		if len(models.Names) > 0 {
 			properties[config.ModelOption] = map[string]any{"enum": models.Names}
 		}
+		flags := []string{}
+		if mode := p.Configuration.PermissionMode; mode != "" {
+			flags = append(flags, "--permission-mode", mode)
+		}
 		harness := map[string]any{
 			"harness": Harness,
 			"options": map[string]any{"type": "object", "properties": properties, "additionalProperties": false},
-			"flags":   []string{},
+			"flags":   flags,
 		}
 		if p.ClaudeVersion != "" {
 			harness["version"] = p.ClaudeVersion

@@ -541,7 +541,7 @@ A cloud session is not a session the trierarch runs. The cloud trierarch starts 
 `cloud/config.json` takes these keys and no other:
 
 ```json
-{ "enabled": true, "caps": { "ships": 10 }, "environment": "<the id of a cloud environment>" }
+{ "enabled": true, "caps": { "ships": 10 }, "environment": "<the id of a cloud environment>", "permissionMode": "auto" }
 ```
 
 | Key | Meaning |
@@ -549,12 +549,13 @@ A cloud session is not a session the trierarch runs. The cloud trierarch starts 
 | `enabled` | `false`: the harness is named in `notOffered` as switched off, a request it started no session for is given back, and the ships it crewed are still woken and released |
 | `caps.ships` | How many cloud ships it holds at once: a whole number of at least 1 |
 | `environment` | The id of the cloud environment its sessions start in (`env_...`), which a start names in its settings: `--settings '{"remote":{"defaultEnvironmentId":"<id>"}}'`. Left out: the default one of that claude.ai login |
+| `permissionMode` | `auto` or `acceptEdits`. Left out: Claude Code chooses its usual mode |
 
 ### What a cloud trierarch reports
 
 Only what it knows, in the fields every trierarch's report has:
 
-- `harnesses`: `claude-code-cloud` alone, with no flags, the `claude` program's version, and one option, `model`: the models confirmed for that claude.ai login, without a default, and when they were confirmed. They are detected as a machine's Claude Code models are (Detected options), when the cloud process starts for a version of the `claude` program not detected yet and then once a day, only while it is enabled and signed in, and kept in `cloud/detected.json`. No option while none is confirmed.
+- `harnesses`: `claude-code-cloud` alone, with `--permission-mode <mode>` in its flags when configured, the `claude` program's version, and one option, `model`: the models confirmed for that claude.ai login, without a default, and when they were confirmed. They are detected as a machine's Claude Code models are (Detected options), when the cloud process starts for a version of the `claude` program not detected yet and then once a day, only while it is enabled and signed in, and kept in `cloud/detected.json`. No option while none is confirmed.
 - `workspaces.repositories`: each trusted repository on github.com. `workspaces.folders` is empty.
 - `caps.ships` from its configuration, and `caps.running` equal to it.
 - `kept` and `orphans` empty, and its own version.
@@ -583,7 +584,7 @@ Then:
 
 1. It saves the ship as crewing and writes the status `crewing`.
 2. It checks its own clone of the repository out at the request's ref, a branch of origin, or at origin's default branch, since a cloud session starts on the repository and branch of the folder the `claude` program runs in.
-3. It starts the session with `claude --cloud "<first message>"`, in a terminal of its own, as the program starts none without one, with `--model` when the request names a model; without one the session runs on the login's default. The first message is a word of the command line, so it holds no secret. It names the ship, which is how the session is listed on claude.ai:
+3. It starts the session with `claude --cloud "<first message>"`, in a terminal of its own, as the program starts none without one, with `--model` when the request names a model; without one the session runs on the login's default. It passes `--permission-mode <mode>` when the cloud configuration names one. The first message is a word of the command line, so it holds no secret. It names the ship, which is how the session is listed on claude.ai:
 
    ```text
    aeolus: this session is started to crew <ship name>. Its crew line comes in the next message. End your turn and wait for it.
