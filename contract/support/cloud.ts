@@ -90,6 +90,8 @@ export interface CloudCrew {
   readonly ref?: string;
   readonly firstPrompt?: string;
   readonly subRepositories?: readonly string[];
+  readonly mcpServers?: readonly string[];
+  readonly ruleSet?: string;
   /** The cloud trierarch the request is assigned to; the fleet's trierarch ship without. */
   readonly trierarchShipId?: ShipId;
 }
@@ -105,6 +107,8 @@ function settingsOf(crew: CloudCrew) {
     },
     options: {},
     ...(crew.firstPrompt !== undefined && { firstPrompt: crew.firstPrompt }),
+    ...(crew.mcpServers !== undefined && { mcpServers: [...crew.mcpServers] }),
+    ...(crew.ruleSet !== undefined && { ruleSet: crew.ruleSet }),
   };
 }
 

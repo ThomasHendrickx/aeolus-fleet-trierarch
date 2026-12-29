@@ -2,7 +2,7 @@ import type { ShipId } from '@aeolus-fleet/common';
 import { unwrap } from '@aeolus-fleet/core/testing';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { aCloudTrierarch, aTrierarchShip, CLOUD_WITHIN_MS, gitHubRepositoryOf, reportOf, requestCrewInTheCloud, WEBSITE, type TrierarchShip } from './support/cloud.js';
+import { aCloudTrierarch, aTrierarchShip, CLOUD_HARNESS, CLOUD_WITHIN_MS, gitHubRepositoryOf, reportOf, requestCrewInTheCloud, WEBSITE, type TrierarchShip } from './support/cloud.js';
 import { aCrewingMachine, REPOSITORY } from './support/crewing.js';
 import { aFleet, type Fleet } from './support/fleet.js';
 import { aMachine, type Machine } from './support/machine.js';
@@ -75,5 +75,35 @@ describe('placement of a crew request for Claude Code cloud', () => {
     await plugin.place();
 
     expect(await heldRequestOf(fleet, oneMore)).toEqual({ assignedTo: null, reason: 'no trierarch with room: all 1 that fit are full' });
+  });
+
+  it('never assigns one that names an MCP server to the cloud trierarch, and says that none offers the server', async () => {
+    await aCloudTrierarch({ fleet, machine, as: cloudTrierarch });
+    await plugin.addMcpServer('library');
+    const scout = await fleet.commission('scout-1');
+    const plain = await fleet.commission('scout-2');
+
+    await requestCrewInTheCloud(fleet, { shipId: scout, mcpServers: ['library'] });
+    await requestCrewInTheCloud(fleet, { shipId: plain });
+    await plugin.place();
+
+    expect(await heldRequestOf(fleet, scout)).toEqual({ assignedTo: null, reason: `no trierarch offering ${CLOUD_HARNESS} offers MCP server library` });
+    // The server alone keeps it away: the same request without one is assigned in the same pass.
+    expect(await heldRequestOf(fleet, plain)).toEqual({ assignedTo: cloudTrierarch.shipId, reason: null });
+  });
+
+  it('never assigns one that names a rule set to the cloud trierarch, and says that no harness is guarded', async () => {
+    await aCloudTrierarch({ fleet, machine, as: cloudTrierarch });
+    await plugin.addRuleSet('docs-only');
+    const scout = await fleet.commission('scout-1');
+    const plain = await fleet.commission('scout-2');
+
+    await requestCrewInTheCloud(fleet, { shipId: scout, ruleSet: 'docs-only' });
+    await requestCrewInTheCloud(fleet, { shipId: plain });
+    await plugin.place();
+
+    expect(await heldRequestOf(fleet, scout)).toEqual({ assignedTo: null, reason: `no guarded harness: ${CLOUD_HARNESS}` });
+    // The rule set alone keeps it away: the same request without one is assigned in the same pass.
+    expect(await heldRequestOf(fleet, plain)).toEqual({ assignedTo: cloudTrierarch.shipId, reason: null });
   });
 });
