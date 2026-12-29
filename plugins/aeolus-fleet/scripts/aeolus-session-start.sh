@@ -161,8 +161,19 @@ identity="$(aeolus_identity_file 2>/dev/null)" || exit 0
 identity_text="$(aeolus_identity_read "$identity")" || exit 0
 # A person started the session again (#756, D6): what the store holds waits
 # for the first prompt. Never after /clear or a compact: the session lives on.
+# Nor does a trierarch on another computer start a cloud ship's session again:
+# what a turn took that died is handed once more at the next prompt, which
+# starts a turn, so the session is idle.
 case "$source_event" in
-  startup|resume) aeolus_woken_by_trierarch "$identity_text" || ! aeolus_reports_here "$identity_text" || aeolus_store_session_started "$identity" "the session it was handed once more to died too (SessionStart: ${source_event})" ;;
+  startup|resume)
+    if aeolus_is_cloud_ship "$identity_text" && aeolus_reports_here "$identity_text"; then
+      aeolus_store_drop_older_leases
+      aeolus_store_died_turn "$identity" "the session it was handed once more to died too (SessionStart: ${source_event})"
+      aeolus_mark_turn idle
+      aeolus_send_owed "$identity"
+    fi
+    aeolus_woken_by_trierarch "$identity_text" || ! aeolus_reports_here "$identity_text" || aeolus_store_session_started "$identity" "the session it was handed once more to died too (SessionStart: ${source_event})"
+    ;;
 esac
 
 ship_name="$(aeolus_identity_field "$identity_text" shipName)"

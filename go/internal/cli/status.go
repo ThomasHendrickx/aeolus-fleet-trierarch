@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -53,7 +54,9 @@ type StatusReport struct {
 	PassFailure *reconciler.PassFailure `json:"passFailure,omitempty"`
 	// LastPassAt is the last successful pass time in the local time zone.
 	LastPassAt string `json:"lastPassAt,omitempty"`
-	readAt     time.Time
+	// Cloud is the cloud trierarch of this computer's user; none where there is none.
+	Cloud  *CloudStatus `json:"cloud,omitempty"`
+	readAt time.Time
 }
 
 // StatusFleet is the fleet and the trierarch's own lease: valid, ended or unreachable.
@@ -90,6 +93,9 @@ func status(at paths.Paths, machine Machine, look style.Style) (answer, error) {
 	}
 	kept, err := crew.Read(at.CrewToken)
 	if err != nil {
+		if _, cloudErr := os.Stat(at.Cloud.CrewToken); cloudErr == nil {
+			return cloudAloneStatus(at, machine, look)
+		}
 		return answer{}, err
 	}
 	configuration, err := config.Load(at.Config)
@@ -183,6 +189,9 @@ func status(at paths.Paths, machine Machine, look style.Style) (answer, error) {
 		} else if now().Sub(started) < 10*time.Second {
 			report.ServiceReadiness = "waiting for one process to run for 10 seconds"
 		}
+	}
+	if report.Cloud, err = cloudStatus(at, machine); err != nil {
+		return answer{}, err
 	}
 	return answer{data: report, text: describeStatus(report, look)}, nil
 }
@@ -361,5 +370,6 @@ func describeStatus(report StatusReport, look style.Style) string {
 	for _, name := range slices.Sorted(maps.Keys(report.McpNotReachable)) {
 		lines = append(lines, line("MCP server", look.Tone(style.Bad, name+" not offered: "+report.McpNotReachable[name])))
 	}
+	lines = append(lines, describeCloud(report.Cloud, look)...)
 	return strings.Join(lines, "\n")
 }

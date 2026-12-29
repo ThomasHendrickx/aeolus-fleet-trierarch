@@ -25,6 +25,11 @@
 #                         marked first, so a stopped turn is not taken as one
 #                         that died, and what it confirmed is handled when the
 #                         forced turn ends.
+#   aeolus-push.sh take   given by the hooks of a cloud ship when a turn starts
+#                         or ends: as hand, but a forced message comes before
+#                         what the store holds, and a delivery that is dropped
+#                         or that the plugin takes itself is followed by the
+#                         next, so one wake is enough for all that waits.
 #   aeolus-push.sh died   the session died, before the trierarch starts it
 #                         again: a confirmed message is kept to hand once more,
 #                         one handed once more already is reported not handled,
@@ -36,8 +41,8 @@
 #                         into that turn (#890). Its Stop hook marks it idle.
 #
 # Exit codes:
-#   0  hand, force: a message is handed over: type the line; died: done
-#   1  hand, force: nothing is handed over
+#   0  hand, force, take: a message is handed over: type the line; died: done
+#   1  hand, force, take: nothing is handed over
 #   2  this folder crews no ship, or the command is not one of these
 #   3  LEASE_ENDED: the store is forgotten
 set -uo pipefail
@@ -49,8 +54,16 @@ identity="$(aeolus_identity_file)" || exit 2
 identity_text="$(aeolus_identity_read "$identity")" || { echo "aeolus: this folder crews no ship" >&2; exit 2; }
 ship_name="$(aeolus_identity_field "$identity_text" shipName)"
 
+# What handing nothing exits with when the fleet answered a delivery all the same,
+# one dropped or taken by the plugin itself: another may wait behind it.
+NOTHING_HANDED=1
+NEXT_MAY_WAIT=4
+delivery_gone="$NOTHING_HANDED"
+
 # Whether a forced stop's mark stays: only once a message is handed over.
 is_stop_kept=0
+# Whether the turn the message goes into is marked busy already.
+is_turn_marked=0
 
 # The message is the session's to confirm: the turn is busy from now, and the
 # line goes into the session. It names the delivery and how to read it, for a
@@ -61,7 +74,8 @@ is_stop_kept=0
 # <deliveryId> <what the log says>
 handed_over() {
   is_stop_kept=1
-  aeolus_mark_turn busy
+  # The hooks take a message inside a turn they marked busy already.
+  [ "$is_turn_marked" = 1 ] || aeolus_mark_turn busy
   aeolus_report_turn "$(aeolus_identity_read "$identity")"
   aeolus_log "$identity" wake "$2"
   echo "Aeolus handed a message for ${ship_name} to this session: it comes into this turn through the plugin's hooks, acknowledged. Do not receive or ack it. $(aeolus_read_hint "$1")"
@@ -85,7 +99,7 @@ hand_entry() {
       ;;
     1)
       [ -d "$(aeolus_store_dir)" ] || exit 3
-      exit 1
+      exit "$delivery_gone"
       ;;
   esac
   exit 1
@@ -162,10 +176,13 @@ push_receive() {
     aeolus_report_key back
   fi
   aeolus_identity_lease_key "$identity_text" > "$(aeolus_pushed_file)"
-  if ! id="$(aeolus_store_put "$(printf '%s' "$output" | tr -d '\n')")"; then
+  id="$(aeolus_store_put "$(printf '%s' "$output" | tr -d '\n')")"
+  case $? in
+    0) ;;
+    "$AEOLUS_RELAYED") exit "$delivery_gone" ;;
     # Nothing handed, as when another ship of its type took the delivery first.
-    exit 1
-  fi
+    *) exit "$NOTHING_HANDED" ;;
+  esac
 }
 
 force() {
@@ -180,6 +197,35 @@ force() {
     exit 1
   fi
   hand_entry "$id" "forced: handed ${id} over"
+}
+
+# Whether a forced message waits while the store holds one to hand over before
+# the next push receive, which would answer the forced one first.
+does_forced_wait_behind_store() {
+  local answer
+  aeolus_store_first onceMore received handed >/dev/null || return 1
+  answer="$("$(dirname "$0")/aeolus-fleet.sh" inbox 2>/dev/null)" || return 1
+  [ "$(aeolus_inbox_forced "$answer")" -gt 0 ]
+}
+
+take_one() {
+  if does_forced_wait_behind_store; then
+    push_receive
+    hand_entry "$id" "taken: handed ${id} over"
+  fi
+  hand
+}
+
+take() {
+  local code gone
+  delivery_gone="$NEXT_MAY_WAIT"
+  is_turn_marked=1
+  for ((gone = 0; gone < AEOLUS_GONE_IN_A_ROW_MAX; gone++)); do
+    (take_one)
+    code=$?
+    [ "$code" = "$NEXT_MAY_WAIT" ] || exit "$code"
+  done
+  exit "$NOTHING_HANDED"
 }
 
 # Answers to approval requests stay received until the trierarch checks them
@@ -303,6 +349,7 @@ case "${1:-}" in
     ;;
   hand) hand ;;
   force) force ;;
+  take) take ;;
   died)
     aeolus_store_session_started "$identity" 'the session it was handed once more to died too (the trierarch starts it again)'
     aeolus_mark_turn busy
@@ -310,7 +357,7 @@ case "${1:-}" in
     exit 0
     ;;
   *)
-    echo "usage: aeolus-push.sh hand|force|died|tell|permission-context|approval-receive|approval-finish" >&2
+    echo "usage: aeolus-push.sh hand|force|take|died|tell|permission-context|approval-receive|approval-finish" >&2
     exit 2
     ;;
 esac

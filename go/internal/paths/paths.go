@@ -100,6 +100,24 @@ type Paths struct {
 	// ScratchLinks holds, on macOS, a short link per host session to its ship's scratch folder, `~/.aeolus/t/<name>`, which its TMPDIR names: under
 	// `~/.aeolus/trierarch/` a socket made in TMPDIR would pass macOS's 104 bytes (#731).
 	ScratchLinks string
+	// Cloud is the cloud trierarch's folder, `cloud/`: its own crew token, configuration, state and clones, none shared with the computer's own trierarch.
+	Cloud Cloud
+}
+
+// Cloud are the files of the cloud trierarch (docs/trierarch.md, "Claude Code cloud").
+type Cloud struct {
+	Home string
+	// CrewToken is its crew file: its fleet, its ship, the trierarch plugin's ship and its crew token.
+	CrewToken string
+	Config    string
+	State     string
+	// Running is what its running process says of itself: its pid and version.
+	Running string
+	// RunningLock is the file its running process holds a lock on for as long as it runs, so no second one runs beside it.
+	RunningLock string
+	// TrustedRepositories is the list the trierarch plugin sent it last, and Repositories holds its clones of them.
+	TrustedRepositories string
+	Repositories        string
 }
 
 // Of the user's home folder, with the configuration at config when it is not empty.
@@ -141,5 +159,15 @@ func Of(homeDirectory string, config string) Paths {
 		Repositories: filepath.Join(home, "repositories"),
 		Guard:        filepath.Join(home, "guard"),
 		ScratchLinks: filepath.Join(homeDirectory, ".aeolus", "t"),
+		Cloud: Cloud{
+			Home:                filepath.Join(home, "cloud"),
+			CrewToken:           filepath.Join(home, "cloud", "crew-token"),
+			Config:              filepath.Join(home, "cloud", "config.json"),
+			State:               filepath.Join(home, "cloud", "state.json"),
+			Running:             filepath.Join(home, "cloud", "running.json"),
+			RunningLock:         filepath.Join(home, "cloud", "running.lock"),
+			TrustedRepositories: filepath.Join(home, "cloud", "trusted-repositories.json"),
+			Repositories:        filepath.Join(home, "cloud", "repositories"),
+		},
 	}
 }

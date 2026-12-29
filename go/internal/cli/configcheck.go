@@ -3,11 +3,13 @@ package cli
 import (
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/claudecode"
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/cloud"
 	codexharness "github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/codex"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/commandline"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/config"
@@ -88,6 +90,32 @@ func orNoFlags(flags []string) string {
 
 // configCheck checks the configuration and says how the sessions run, the flags per harness with the detected options as a running trierarch has them, and what each harness launches with the default options.
 func configCheck(at paths.Paths, machine Machine) (answer, error) {
+	if _, err := os.Stat(at.Cloud.Config); err != nil {
+		return ownConfigCheck(at, machine)
+	}
+	// The cloud trierarch's configuration is checked beside the computer's own, and alone on a computer that has none.
+	configuration, err := cloud.LoadConfiguration(at.Cloud.Config)
+	if err != nil {
+		return answer{}, err
+	}
+	fits := fmt.Sprintf("The cloud configuration at %s fits: %s.", at.Cloud.Config, describeCloudConfiguration(configuration))
+	checked := map[string]any{"path": at.Cloud.Config, "configuration": configuration}
+	if _, err := os.Stat(at.Config); err != nil {
+		return answer{data: map[string]any{"cloud": checked}, text: fits}, nil
+	}
+	own, err := ownConfigCheck(at, machine)
+	if err != nil {
+		return answer{}, err
+	}
+	if data, ok := own.data.(map[string]any); ok {
+		data["cloud"] = checked
+	}
+	own.text += "\n" + fits
+	return own, nil
+}
+
+// ownConfigCheck checks the configuration of the computer's own trierarch.
+func ownConfigCheck(at paths.Paths, machine Machine) (answer, error) {
 	loaded, err := config.Load(at.Config)
 	if err != nil {
 		return answer{}, err

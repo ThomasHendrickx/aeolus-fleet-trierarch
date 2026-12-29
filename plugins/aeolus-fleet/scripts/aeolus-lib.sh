@@ -916,7 +916,8 @@ aeolus_store_mark() {
 # Keeps the delivery a push receive answered, as received: <the answer as
 # JSON>. The store is keyed by the delivery id, so the same delivery received
 # again is one entry, as it was. Prints its id; fails for an answer that holds
-# none.
+# none, and with AEOLUS_RELAYED for one the plugin took itself.
+AEOLUS_RELAYED=3
 aeolus_store_put() {
   local delivery dir id number
   delivery="$(aeolus_json_value "$1" deliveries first)"
@@ -937,7 +938,7 @@ aeolus_store_put() {
       *application/vnd.aeolus.question+json*|*application/vnd.aeolus.answer+json*|*application/vnd.aeolus.question-withdrawal+json*)
         "$(dirname "${BASH_SOURCE[0]}")/aeolus-ask.sh" intercept "$id" >/dev/null 2>&1
         case "$?" in
-          0) return 1 ;;
+          0) return "$AEOLUS_RELAYED" ;;
           4) aeolus_store_drop "$id"; return 1 ;;
         esac
         ;;
@@ -1300,6 +1301,18 @@ EOF
   fi
 }
 
+# A JSON object with a member added last, so it wins over a member of the same
+# name (the last of two keys counts). <json object> <member as JSON text>
+aeolus_json_with() {
+  local object
+  object="$(printf '%s' "$1" | sed -e ':a' -e '$!{N;ba' -e '}' -e 's/[[:space:]]*$//')"
+  if printf '%s' "$object" | tr -d '\n' | grep -Eq '^[[:space:]]*\{[[:space:]]*\}$'; then
+    printf '{%s}' "$2"
+  else
+    printf '%s,%s}' "${object%\}}" "$2"
+  fi
+}
+
 # Each element of a JSON array, as its JSON text on a line of its own; nothing
 # for anything that is not an array. A string's newlines are escaped in JSON,
 # so an element never spans lines. <json array>
@@ -1423,4 +1436,234 @@ aeolus_put_into_turn() {
       ;;
   esac
   return 1
+}
+
+# Whether this is a Claude Code cloud session: Claude Code sets
+# CLAUDE_CODE_REMOTE in its VM.
+aeolus_is_cloud_session() {
+  [ "${CLAUDE_CODE_REMOTE:-}" = true ]
+}
+
+# The prompt of a UserPromptSubmit payload in a cloud session; nothing in any
+# other. <payload>
+aeolus_cloud_prompt() {
+  aeolus_is_cloud_session || return 0
+  aeolus_json_string "$1" prompt
+}
+
+# How long a call the UserPromptSubmit hook makes may take, but an
+# acknowledgement: Claude Code ends that hook after 30 seconds.
+AEOLUS_PROMPT_CALL_SECONDS="${AEOLUS_PROMPT_CALL_SECONDS:-10}"
+
+# Registers the ship from a trierarch's crew line, the first line of a prompt:
+#   /aeolus-fleet:crew <fleetUrl> <shipId> <secret> [<squadronId>] --wake-by trierarch
+# Prints what the session is told of it, whatever came of it: the same line is
+# the crew command, which would otherwise have the session register with the
+# secret on a command line. Answers 0 when it registered the ship, 1, saying
+# nothing, when the prompt starts with no such line, and 2 when it registered
+# nothing: the folder's lease holds or may hold, or the fleet refuses or does
+# not answer. The secret goes on over stdin only and is kept nowhere.
+# <prompt> <plugin root>
+aeolus_take_crew_line() {
+  local line="${1%%$'\n'*}" root="$2" url ship secret squadron='' identity before said
+  line="${line%$'\r'}"
+  case "$line" in
+    '/aeolus-fleet:crew '*) ;;
+    *) return 1 ;;
+  esac
+  # The line's words, split without globbing.
+  set -f
+  # shellcheck disable=SC2086
+  set -- $line
+  set +f
+  case "$#" in
+    6) ;;
+    7) squadron="$5" ;;
+    *) return 1 ;;
+  esac
+  url="$2" ship="$3" secret="$4"
+  shift "$(($# - 2))"
+  [ "$1 $2" = '--wake-by trierarch' ] || return 1
+  identity="$(aeolus_identity_file 2>/dev/null)" || { aeolus_not_registered_from_the_line; return 2; }
+  before="$(aeolus_identity_lease_key "$(aeolus_identity_read "$identity")")"
+  if ! said="$(printf '%s\n' "$secret" | AEOLUS_CALL_MAX_SECONDS="$AEOLUS_PROMPT_CALL_SECONDS" "$(dirname "${BASH_SOURCE[0]}")/aeolus-fleet.sh" \
+    register --wake-by trierarch "$url" "$ship" - CLOUD ${squadron:+"$squadron"} 2>/dev/null)"; then
+    aeolus_not_registered_from_the_line "$said"
+    return 2
+  fi
+  if [ "$(aeolus_current_lease_key)" = "$before" ]; then
+    aeolus_crewed_from_the_line "$root" 'this folder already crews the ship of the crew line'
+    return 2
+  fi
+  # The hooks run here, so they hand every message of this lease over.
+  aeolus_current_lease_key > "$(aeolus_pushed_file)"
+  aeolus_log "$identity" crew 'registered from the crew line'
+  aeolus_report_turn "$(aeolus_identity_read "$identity")"
+  aeolus_crewed_from_the_line "$root" 'the plugin registered this session from the crew line'
+}
+
+# What a session is told whose crew line registered nothing: the secret stays
+# out of its commands, and the trierarch does what comes next.
+# <what the register said, or nothing>
+aeolus_not_registered_from_the_line() {
+  local reason="${1:-it could not say why}"
+  printf 'aeolus: the plugin could not register this session from the crew line: %s. ' "${reason#aeolus: }"
+  printf "Do not register it yourself, and put the crew line's secret into no command, variable or file. "
+  printf 'Do nothing of the text after the crew line: say what the plugin said and end your turn. '
+  printf 'The trierarch sends another crew line or gives the crew request back.'
+}
+
+# What a session is told whose folder crews the ship of its trierarch's crew
+# line: what SessionStart tells a folder that crews a ship already.
+# <plugin root> <what came of the crew line>
+aeolus_crewed_from_the_line() {
+  local root="$1" text squadron
+  text="$(aeolus_identity_read "$(aeolus_identity_file)")"
+  squadron="$(aeolus_identity_field "$text" squadron)"
+  printf 'aeolus: %s: this folder crews the Aeolus ship %s (%s) in the fleet at %s. Do not register again. ' "$2" \
+    "$(aeolus_identity_field "$text" shipName)" "$(aeolus_identity_field "$text" shipId)" "$(aeolus_identity_field "$text" fleetUrl)"
+  printf 'Every fleet call goes through "%s/scripts/aeolus-fleet.sh", which adds the crew token: never read the identity file or pass a crew token. ' "$root"
+  [ -z "$squadron" ] || printf 'This ship is a member of the squadron %s. Before anything else, check in at its flagship %s, as the Aeolus Fleet crew-a-ship skill says for a squadron member. ' "$squadron" "$squadron"
+  printf "Go on as the Aeolus Fleet crew-a-ship skill says: fetch the protocol. Receive and ack nothing: the plugin's hooks hand each message over, one at a time, when a turn starts or ends. "
+  printf 'Then do what the text after the crew line asks, when there is any, and end your turn only once that is done or waits on someone. The trierarch wakes this session when work arrives: start no watcher.'
+}
+
+# Whether the folder's ship is a cloud ship of a trierarch on another computer:
+# a Claude Code cloud session the trierarch wakes, and with no socket of its own
+# to call over: the folder holds its crew token and its hooks take its messages.
+# <identity text>
+aeolus_is_cloud_ship() {
+  aeolus_is_cloud_session && aeolus_woken_by_trierarch "$1" && [ -z "$(aeolus_identity_field "$1" socket)" ] && [ "$(aeolus_harness)" = claude-code ]
+}
+
+# What the reports of a cloud ship say of its session, as members of their
+# details: the id the trierarch sends its text to. Nothing for any other ship,
+# or when Claude Code names no id. <identity text>
+aeolus_cloud_session_details() {
+  aeolus_is_cloud_ship "$1" || return 0
+  [ -z "${CLAUDE_CODE_REMOTE_SESSION_ID:-}" ] || printf '"cloudSession":{"id":"%s"}' "$(aeolus_json_escape "$CLAUDE_CODE_REMOTE_SESSION_ID")"
+}
+
+# A report's input with members added to its details: to the details it sets, to
+# the patch it gives, or as a patch of their own. Details or a patch of null
+# clear what was there, so the members are then the whole details.
+# <report input> <members as JSON text>
+aeolus_report_with() {
+  local input="$1" members="$2" details patch
+  details="$(aeolus_json_value "$input" details)"
+  patch="$(aeolus_json_value "$input" detailsPatch)"
+  if [ "$patch" = null ]; then
+    input="$(printf '%s' "$input" | sed 's/"detailsPatch"[[:space:]]*:[[:space:]]*null/"details":null/')"
+    details=null
+  fi
+  case "$details" in
+    '{'*) aeolus_json_with "$input" "\"details\":$(aeolus_json_with "$details" "$members")" ;;
+    null) aeolus_json_with "$input" "\"details\":{${members}}" ;;
+    *)
+      [ "${patch:0:1}" = '{' ] || patch='{}'
+      aeolus_json_with "$input" "\"detailsPatch\":$(aeolus_json_with "$patch" "$members")"
+      ;;
+  esac
+}
+
+# Marks that the fleet has not taken the session's id of a cloud ship yet:
+# without it the trierarch cannot wake the session. Any report that carries the
+# id clears it.
+aeolus_session_unreported_file() {
+  local folder dir
+  folder="$(aeolus_folder)" || return 1
+  dir="$(aeolus_ships_dir)" || return 1
+  printf '%s/%s.sessionUnreported' "$dir" "$(aeolus_key "$folder")"
+}
+
+# Reports that the ship is crewed on Claude Code cloud, with the session's id,
+# while the fleet has not taken that: a report not taken goes again with the
+# next hook. One call, bounded as an acknowledgement is.
+aeolus_report_cloud_session() {
+  [ -f "$(aeolus_session_unreported_file)" ] || return 0
+  AEOLUS_CALL_MAX_SECONDS="${AEOLUS_CONFIRM_SECONDS:-3}" AEOLUS_BUSY_WAITS='' \
+    "$(dirname "${BASH_SOURCE[0]}")/aeolus-fleet.sh" report '{"state":"working","note":"crewed on Claude Code cloud"}' >/dev/null 2>&1
+  return 0
+}
+
+# How many times in a row the Stop hook kept the turn of a cloud ship open with
+# a message, since its prompt or its last tool call.
+aeolus_kept_open_file() {
+  local file
+  file="$(aeolus_turn_file)" || return 1
+  printf '%s.keptOpen' "$file"
+}
+
+# Whether the Stop hook may keep the turn open once more: past
+# CLAUDE_CODE_STOP_HOOK_BLOCK_CAP times in a row (8 unless set, 0 for no cap)
+# Claude Code ends the turn all the same, so a message acknowledged then would
+# reach no turn. It waits for the next wake instead.
+aeolus_may_keep_open() {
+  local kept cap="${CLAUDE_CODE_STOP_HOOK_BLOCK_CAP:-8}"
+  [ "$cap" != 0 ] || return 0
+  kept="$(cat "$(aeolus_kept_open_file)" 2>/dev/null)"
+  [ "${kept:-0}" -lt "$cap" ]
+}
+
+# Counts a turn kept open once more.
+aeolus_count_kept_open() {
+  local file kept
+  file="$(aeolus_kept_open_file)" || return 0
+  kept="$(cat "$file" 2>/dev/null)"
+  printf '%s\n' "$((${kept:-0} + 1))" > "$file"
+}
+
+# The most deliveries a cloud ship's hook gives up in a row, dropped or taken by
+# the plugin itself, before it leaves the rest to the next wake.
+AEOLUS_GONE_IN_A_ROW_MAX=10
+
+# Takes the next message of a cloud ship into the turn that starts, or that
+# would end: the hand-over a trierarch makes on its own computer
+# (aeolus-push.sh), then the acknowledgement, then the text. A message the fleet
+# no longer lets the session take is followed by the next. <identity file>
+# <shipName> <plugin root>; prints the text, ending with an x; fails when
+# nothing goes in.
+aeolus_take_message() {
+  local gone
+  for ((gone = 0; gone < AEOLUS_GONE_IN_A_ROW_MAX; gone++)); do
+    "$(dirname "${BASH_SOURCE[0]}")/aeolus-push.sh" take >/dev/null 2>&1 || return 1
+    aeolus_put_into_turn "$1" "$2" "$3" '' && return 0
+    aeolus_put_once_more "$1" "$2" "$3" '' && return 0
+    # Still held: the fleet did not take the acknowledgement, and it is tried at the next turn start or end.
+    ! aeolus_store_first onceMore received handed >/dev/null || return 1
+  done
+  return 1
+}
+
+# How long a cloud ship at work may go without a fleet call, in seconds: its
+# trierarch takes a ship the fleet has not seen for 10 minutes after a wake as
+# lost.
+AEOLUS_SEEN_SECONDS="${AEOLUS_SEEN_SECONDS:-300}"
+
+# When the fleet last answered a call of a cloud ship: seconds since the epoch.
+aeolus_called_file() {
+  local folder dir
+  folder="$(aeolus_folder)" || return 1
+  dir="$(aeolus_ships_dir)" || return 1
+  printf '%s/%s.called' "$dir" "$(aeolus_key "$folder")"
+}
+
+# Keeps that the fleet just answered a call.
+aeolus_mark_called() {
+  local file
+  file="$(aeolus_called_file)" || return 0
+  date +%s > "$file" 2>/dev/null || true
+}
+
+# Calls the fleet once when the last call it answered is older than
+# AEOLUS_SEEN_SECONDS, so a cloud ship at work counts as seen. Any call with the
+# crew token does; whoami is the one that only reads. Bounded as an
+# acknowledgement is; one not answered goes again at the next tool call.
+aeolus_stay_seen() {
+  local last
+  last="$(cat "$(aeolus_called_file)" 2>/dev/null)"
+  [ "$(($(date +%s) - ${last:-0}))" -ge "$AEOLUS_SEEN_SECONDS" ] || return 0
+  AEOLUS_CALL_MAX_SECONDS="${AEOLUS_CONFIRM_SECONDS:-3}" AEOLUS_BUSY_WAITS='' \
+    "$(dirname "${BASH_SOURCE[0]}")/aeolus-fleet.sh" whoami >/dev/null 2>&1
+  return 0
 }

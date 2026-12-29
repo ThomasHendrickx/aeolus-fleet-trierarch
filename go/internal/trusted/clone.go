@@ -35,8 +35,8 @@ func exists(path string) bool {
 	return err == nil
 }
 
-// cloneEnvironment is the environment of a clone: https and ssh only, no question asked of nobody, and ssh in batch mode unless the operator set its command.
-func cloneEnvironment(environ []string) []string {
+// GitEnvironment is the environment git reaches a trusted repository in: https and ssh only, no question asked of nobody, and ssh in batch mode unless the operator set its command.
+func GitEnvironment(environ []string) []string {
 	kept := slices.DeleteFunc(slices.Clone(environ), func(entry string) bool {
 		return strings.HasPrefix(entry, "GIT_ALLOW_PROTOCOL=") || strings.HasPrefix(entry, "GIT_TERMINAL_PROMPT=")
 	})
@@ -74,7 +74,7 @@ func (c Clones) WhenMissing(repository string, path string) error {
 	if environ == nil {
 		environ = os.Environ()
 	}
-	command.Env = cloneEnvironment(environ)
+	command.Env = GitEnvironment(environ)
 	// A clone past its time ends with the ssh it started, which would hold git's output open.
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
