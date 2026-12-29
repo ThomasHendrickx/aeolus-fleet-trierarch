@@ -51,6 +51,8 @@ type Start struct {
 	Folder string
 	// Environment is the id of the cloud environment the session starts in; the login's default one when empty.
 	Environment string
+	// Model is the model the session runs on; the login's default one when empty.
+	Model string
 	// Message is the session's first message. It is a word of the command line, so it holds no secret.
 	Message string
 }
@@ -168,6 +170,9 @@ func (p Program) Start(ctx context.Context, start Start) (Session, error) {
 			return Session{}, fmt.Errorf("name the cloud environment: %w", err)
 		}
 		words = append(words, "--settings", string(settings))
+	}
+	if start.Model != "" {
+		words = append(words, "--model", start.Model)
 	}
 	said, err := p.runInTerminal(ctx, start.Folder, append(words, "--cloud", start.Message)...)
 	session := sessionOf(said.stdout)

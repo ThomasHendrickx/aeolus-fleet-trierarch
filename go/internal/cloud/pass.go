@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/cloudsession"
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/config"
+	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/detection"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/failedstarts"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/fleet"
 	"github.com/ThomasHendrickx/aeolus-fleet-trierarch/go/internal/notices"
@@ -63,6 +65,13 @@ type Repositories interface {
 	Checkout(ctx context.Context, repository string, ref string) (string, error)
 }
 
+// Models are the models the claude program confirmed for its login: their ids in order, and when they were last confirmed; none
+// until they are.
+type Models struct {
+	Names       []string
+	ConfirmedAt *string
+}
+
 // Store keeps the state.
 type Store interface {
 	Load() (State, error)
@@ -90,6 +99,10 @@ type Pass struct {
 	// Version is the trierarch's own version, and ClaudeVersion the claude program's, empty when it could not be read.
 	Version       string
 	ClaudeVersion string
+	// Models are the models confirmed now, read each pass, and ConfirmModels has them confirmed when they are due, without the
+	// pass waiting for it: a probe takes up to a minute per model.
+	Models        func() Models
+	ConfirmModels func()
 	Now           func() time.Time
 	Log           func(line string)
 	// SignInInterval is how often at most the claude program's sign-in is read; that of this package when zero.
@@ -122,6 +135,9 @@ func (p *Pass) Run(ctx context.Context) error {
 		requested[request.ShipID] = request
 	}
 	isSignedIn := p.signedIn(ctx)
+	if isSignedIn && p.Configuration.Enabled {
+		p.ConfirmModels()
+	}
 	var failures []error
 	fail := func(shipID string, err error) {
 		if err != nil {
@@ -244,6 +260,22 @@ func (p *Pass) whyNot(settings reconciler.Settings, isSignedIn bool) string {
 	case !isSignedIn:
 		return reasonNotSignedIn(p.Self.Name)
 	}
+	return p.whyNotModel(settings)
+}
+
+// whyNotModel is why no session starts on the model the settings name: it is none of those confirmed, or no model id at all, which
+// the claude program could read as a flag. Before any is confirmed, a model id is left to the claude program.
+func (p *Pass) whyNotModel(settings reconciler.Settings) string {
+	model, isNamed := settings.Options[config.ModelOption]
+	offered := p.Models().Names
+	switch {
+	case !isNamed:
+		return ""
+	case len(offered) > 0 && !slices.Contains(offered, model):
+		return reasonModelNotOffered(offered)
+	case !detection.IsName(model):
+		return reasonNoModelID(model)
+	}
 	return ""
 }
 
@@ -336,7 +368,7 @@ func (p *Pass) crew(ctx context.Context, state State, entry Entry, request recon
 	if state, err = p.put(state, entry); err != nil {
 		return state, err
 	}
-	session, err := p.Sessions.Start(ctx, cloudsession.Start{Folder: folder, Environment: p.Configuration.Environment, Message: startMessage(nameOf(entry))})
+	session, err := p.Sessions.Start(ctx, cloudsession.Start{Folder: folder, Environment: p.Configuration.Environment, Model: request.Settings.Options[config.ModelOption], Message: startMessage(nameOf(entry))})
 	var refusal *cloudsession.Refusal
 	if errors.As(err, &refusal) {
 		// A refused start made no session, so the next pass asks again.

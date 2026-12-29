@@ -223,7 +223,7 @@ func main() {
 			return claudeProgram(environ).SignedIn(context.Background())
 		},
 		NewCloudPass: func(at paths.Paths, kept crew.File, configuration cloud.Configuration, configurationFile string) (func(ctx context.Context) error, error) {
-			return newCloudPass(at, kept, configuration, configurationFile, timed, environ)
+			return newCloudPass(at, kept, configuration, configurationFile, timed, environ, trustedClone(home))
 		},
 		CloudTrusted: func(at paths.Paths) receiving.Keeper { return cloudTrustedRepositories(at) },
 		StartCloud:   func() (cli.CloudProcess, error) { return startCloud(program, environ) },

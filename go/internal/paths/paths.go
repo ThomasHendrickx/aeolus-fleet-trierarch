@@ -118,6 +118,8 @@ type Cloud struct {
 	// TrustedRepositories is the list the trierarch plugin sent it last, and Repositories holds its clones of them.
 	TrustedRepositories string
 	Repositories        string
+	// Detected is what the claude program offers its cloud sessions: the models confirmed for its login.
+	Detected string
 }
 
 // Of the user's home folder, with the configuration at config when it is not empty.
@@ -168,6 +170,7 @@ func Of(homeDirectory string, config string) Paths {
 			RunningLock:         filepath.Join(home, "cloud", "running.lock"),
 			TrustedRepositories: filepath.Join(home, "cloud", "trusted-repositories.json"),
 			Repositories:        filepath.Join(home, "cloud", "repositories"),
+			Detected:            filepath.Join(home, "cloud", "detected.json"),
 		},
 	}
 }

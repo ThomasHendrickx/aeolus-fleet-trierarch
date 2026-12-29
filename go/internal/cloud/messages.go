@@ -31,6 +31,15 @@ func reasonSwitchedOff(cloudTrierarch string) string {
 	return "switched off in the configuration of " + cloudTrierarch
 }
 
+// reasonModelNotOffered is the reason of a model that is none of those offered, as a machine's trierarch gives it.
+func reasonModelNotOffered(offered []string) string {
+	return "options.model: model must be one of " + strings.Join(offered, ", ")
+}
+
+func reasonNoModelID(model string) string {
+	return fmt.Sprintf("options.model: %s is no model id", model)
+}
+
 func reasonStartRefused(times int, lastLine string) string {
 	return fmt.Sprintf("Claude Code cloud refused the start %d times: %s", times, lastLine)
 }
