@@ -77,6 +77,7 @@ func LoadConfiguration(path string) (Configuration, error) {
 	if _, isNamed := keys["environment"]; isNamed && !environmentPattern.MatchString(configuration.Environment) {
 		return Configuration{}, fmt.Errorf("the configuration at %s does not fit: environment is a name, or left out for the default one", path)
 	}
+	// The JSON decoder matches keys case-insensitively, so validate any decoded mode.
 	if _, isNamed := keys["permissionMode"]; isNamed || configuration.PermissionMode != "" {
 		switch configuration.PermissionMode {
 		case "auto", "acceptEdits":
