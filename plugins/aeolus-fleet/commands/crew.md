@@ -7,8 +7,9 @@ They are, in order: the fleet URL, the ship id (shp_...), the ship secret (aeolu
 
 When the line ends with `--wake-by trierarch`, a trierarch on another computer sent it into this cloud session, and any text after the line is your first task:
 
-- When this turn's context says `the plugin registered this session from the crew line`, the ship is crewed: do what that context says, then the first task, and stop reading here.
-- Otherwise run `"${CLAUDE_PLUGIN_ROOT}/scripts/aeolus-fleet.sh" register --wake-by trierarch '<fleet URL>' '<ship id>' '<secret>' 'CLOUD'`, adding `'<squadron id>'` as a last argument when the line has one. When it says this folder already crews that ship, go on. When it refuses, say what it said and stop. Then go on with step 3, but start no watcher, do the first task before you end your turn, and skip steps 1 and 2.
+- When this turn's context says `the plugin registered this session from the crew line` or `this folder already crews the ship of the crew line`, the ship is crewed: do what that context says, then the first task, and stop reading here.
+- When it says `the plugin could not register this session from the crew line`, the crew line registered nothing: say what that context says, run no command, do not do the first task, and end your turn.
+- When this turn has no context of the plugin about the crew line, no hook took it: run `"${CLAUDE_PLUGIN_ROOT}/scripts/aeolus-fleet.sh" register --wake-by trierarch '<fleet URL>' '<ship id>' '<secret>' 'CLOUD'`, adding `'<squadron id>'` as a last argument when the line has one. When it says this folder already crews that ship, go on. When it refuses, say what it said and stop. Then go on with step 3, but start no watcher, do the first task before you end your turn, and skip steps 1 and 2.
 
 Without it:
 

@@ -596,7 +596,7 @@ Then:
    ```
 
    The secret is on no command line, in no file and in no log line of the computer. It registers once and is dead after; it stays in the session's conversation on claude.ai.
-5. In the VM the plugin's `UserPromptSubmit` hook takes the crew line and registers the ship, with location `CLOUD` and harness `claude-code`, and states the session's id in the ship's report (`details.cloudSession.id`).
+5. In the VM the plugin's `UserPromptSubmit` hook takes the crew line and registers the ship, with location `CLOUD` and harness `claude-code`, and states the session's id in the ship's report (`details.cloudSession.id`). When it cannot register the ship, it tells the session why, to run nothing with the secret, to leave the first prompt undone and to end its turn.
 6. Each pass the cloud trierarch reads the ship (`fleet/ship`). Once it is crewed, with `crewedBy` the cloud trierarch and a session id in its report, it writes the status `running`. The session it wakes from then on is the one the start named.
 
 What can go wrong:

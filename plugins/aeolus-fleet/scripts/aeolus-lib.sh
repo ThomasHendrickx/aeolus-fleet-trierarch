@@ -1457,12 +1457,15 @@ AEOLUS_PROMPT_CALL_SECONDS="${AEOLUS_PROMPT_CALL_SECONDS:-10}"
 
 # Registers the ship from a trierarch's crew line, the first line of a prompt:
 #   /aeolus-fleet:crew <fleetUrl> <shipId> <secret> [<squadronId>] --wake-by trierarch
-# Fails, saying nothing, when the prompt starts with no such line, when the
-# folder's lease holds or may hold, and when the fleet refuses: the same line is
-# the crew command, which then says why. The secret goes on over stdin only and
-# is kept nowhere. <prompt>
+# Prints what the session is told of it, whatever came of it: the same line is
+# the crew command, which would otherwise have the session register with the
+# secret on a command line. Answers 0 when it registered the ship, 1, saying
+# nothing, when the prompt starts with no such line, and 2 when it registered
+# nothing: the folder's lease holds or may hold, or the fleet refuses or does
+# not answer. The secret goes on over stdin only and is kept nowhere.
+# <prompt> <plugin root>
 aeolus_take_crew_line() {
-  local line="${1%%$'\n'*}" url ship secret squadron='' identity before
+  local line="${1%%$'\n'*}" root="$2" url ship secret squadron='' identity before said
   line="${line%$'\r'}"
   case "$line" in
     '/aeolus-fleet:crew '*) ;;
@@ -1481,25 +1484,43 @@ aeolus_take_crew_line() {
   url="$2" ship="$3" secret="$4"
   shift "$(($# - 2))"
   [ "$1 $2" = '--wake-by trierarch' ] || return 1
-  identity="$(aeolus_identity_file 2>/dev/null)" || return 1
+  identity="$(aeolus_identity_file 2>/dev/null)" || { aeolus_not_registered_from_the_line; return 2; }
   before="$(aeolus_identity_lease_key "$(aeolus_identity_read "$identity")")"
-  printf '%s\n' "$secret" | AEOLUS_CALL_MAX_SECONDS="$AEOLUS_PROMPT_CALL_SECONDS" "$(dirname "${BASH_SOURCE[0]}")/aeolus-fleet.sh" \
-    register --wake-by trierarch "$url" "$ship" - CLOUD ${squadron:+"$squadron"} >/dev/null 2>&1 || return 1
-  # The folder crewed that ship already: nothing was registered.
-  [ "$(aeolus_current_lease_key)" != "$before" ] || return 1
+  if ! said="$(printf '%s\n' "$secret" | AEOLUS_CALL_MAX_SECONDS="$AEOLUS_PROMPT_CALL_SECONDS" "$(dirname "${BASH_SOURCE[0]}")/aeolus-fleet.sh" \
+    register --wake-by trierarch "$url" "$ship" - CLOUD ${squadron:+"$squadron"} 2>/dev/null)"; then
+    aeolus_not_registered_from_the_line "$said"
+    return 2
+  fi
+  if [ "$(aeolus_current_lease_key)" = "$before" ]; then
+    aeolus_crewed_from_the_line "$root" 'this folder already crews the ship of the crew line'
+    return 2
+  fi
   # The hooks run here, so they hand every message of this lease over.
   aeolus_current_lease_key > "$(aeolus_pushed_file)"
   aeolus_log "$identity" crew 'registered from the crew line'
   aeolus_report_turn "$(aeolus_identity_read "$identity")"
+  aeolus_crewed_from_the_line "$root" 'the plugin registered this session from the crew line'
 }
 
-# What a session just registered from its trierarch's crew line is told: what
-# SessionStart tells a folder that crews a ship already. <plugin root>
+# What a session is told whose crew line registered nothing: the secret stays
+# out of its commands, and the trierarch does what comes next.
+# <what the register said, or nothing>
+aeolus_not_registered_from_the_line() {
+  local reason="${1:-it could not say why}"
+  printf 'aeolus: the plugin could not register this session from the crew line: %s. ' "${reason#aeolus: }"
+  printf "Do not register it yourself, and put the crew line's secret into no command, variable or file. "
+  printf 'Do nothing of the text after the crew line: say what the plugin said and end your turn. '
+  printf 'The trierarch sends another crew line or gives the crew request back.'
+}
+
+# What a session is told whose folder crews the ship of its trierarch's crew
+# line: what SessionStart tells a folder that crews a ship already.
+# <plugin root> <what came of the crew line>
 aeolus_crewed_from_the_line() {
   local root="$1" text squadron
   text="$(aeolus_identity_read "$(aeolus_identity_file)")"
   squadron="$(aeolus_identity_field "$text" squadron)"
-  printf 'aeolus: the plugin registered this session from the crew line: this folder crews the Aeolus ship %s (%s) in the fleet at %s. Do not register again. ' \
+  printf 'aeolus: %s: this folder crews the Aeolus ship %s (%s) in the fleet at %s. Do not register again. ' "$2" \
     "$(aeolus_identity_field "$text" shipName)" "$(aeolus_identity_field "$text" shipId)" "$(aeolus_identity_field "$text" fleetUrl)"
   printf 'Every fleet call goes through "%s/scripts/aeolus-fleet.sh", which adds the crew token: never read the identity file or pass a crew token. ' "$root"
   [ -z "$squadron" ] || printf 'This ship is a member of the squadron %s. Before anything else, check in at its flagship %s, as the Aeolus Fleet crew-a-ship skill says for a squadron member. ' "$squadron" "$squadron"
